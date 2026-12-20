@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=1.3.0">
+<link rel="stylesheet" href="app.css?v=1.6.0">
 </head>
 <body>
 
@@ -30,6 +30,7 @@
       <button id="past-open" class="btn icon-only" type="button" aria-label="Past items"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 9A8 8 0 1 1 4 12M4 4.5V9h4.5M12 8v4.5l3 1.8"/></svg></button>
     </form>
     <div id="add-suggest" class="chips"></div>
+    <div id="keep-bar" class="keep-bar" role="group" aria-label="Keep on hand" hidden></div>
     <p id="layout-tip" class="hint" hidden></p>
     <div id="list-body"></div>
     <button id="done-shopping" class="btn primary fab" type="button" hidden></button>
@@ -113,6 +114,12 @@
       </label>
     </div>
 
+    <h2 class="group">Import a list</h2>
+    <p class="hint">Bring in a list from Notes or the Kroger app. Copy it, then paste it here, or straight into the Add box on the List tab.</p>
+    <div class="button-row">
+      <button id="paste-open" class="btn" type="button">Paste a list</button>
+    </div>
+
     <h2 class="group">Backup</h2>
     <p class="hint">Everything is stored only on this device. Removing the app from your Home Screen or clearing website data erases it, so save a backup now and then.</p>
     <div class="button-row">
@@ -188,7 +195,7 @@
           <input id="f-unit" type="text" maxlength="16" placeholder="cans, lb" autocomplete="off" autocapitalize="none">
         </label>
       </div>
-      <label class="field">Add to the list when fewer than
+      <label class="field">Keep on hand (goes on the list below this)
         <input id="f-min" type="number" min="0" step="any" inputmode="decimal" placeholder="Leave blank for never">
       </label>
       <div class="field">
@@ -299,6 +306,7 @@
       <div class="scan-guide" aria-hidden="true"></div>
     </div>
     <p id="scan-status" class="scan-status" role="status"></p>
+    <div id="scan-keep" class="keep-bar" role="group" aria-label="Keep on hand" hidden></div>
     <ul id="scan-log" class="scan-log" aria-label="Earlier scans"></ul>
     <form id="scan-manual" class="with-button" autocomplete="off" novalidate>
       <input id="scan-code" type="text" inputmode="numeric" maxlength="20" placeholder="Or type the number" aria-label="Barcode number">
@@ -317,9 +325,37 @@
       </div>
       <input id="past-search" type="search" placeholder="Search past items" aria-label="Search past items" autocomplete="off">
     </div>
+    <div id="past-sort" class="segmented" role="group" aria-label="Order of the list">
+      <button type="button" data-sort="out" aria-pressed="true">Out first</button>
+      <button type="button" data-sort="category" aria-pressed="false">Category</button>
+      <button type="button" data-sort="aisle" aria-pressed="false">Aisle</button>
+      <button type="button" data-sort="recent" aria-pressed="false">Recent</button>
+    </div>
     <p id="past-hint" class="hint" role="status"></p>
     <div id="past-list"></div>
   </div>
+</dialog>
+
+<!-- Bringing in a pasted list -->
+<dialog id="paste-dialog" aria-labelledby="paste-title">
+  <form id="paste-form" novalidate>
+    <h2 id="paste-title" tabindex="-1" autofocus>Import a list</h2>
+    <div id="paste-step-text" class="stack">
+      <p class="hint">Paste a list with one item on each line. A list exported from the Kroger app keeps its product numbers, so each item gets its exact aisle and its barcode.</p>
+      <textarea id="paste-text" rows="8" aria-label="The list to import" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
+    </div>
+    <div id="paste-step-review" class="stack" hidden>
+      <p id="paste-summary" class="hint" role="status"></p>
+      <div id="paste-rows"></div>
+    </div>
+    <p id="paste-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="paste-back" class="btn" type="button" hidden>Back</button>
+      <span class="spacer"></span>
+      <button id="paste-cancel" class="btn" type="button">Cancel</button>
+      <button id="paste-go" class="btn primary" type="submit">Read list</button>
+    </div>
+  </form>
 </dialog>
 
 <!-- A barcode the app has not seen before -->
@@ -331,6 +367,10 @@
     <label class="field">Or save it as a new item named
       <input id="i-name" type="text" maxlength="80" autocomplete="off" autocapitalize="sentences">
     </label>
+    <label class="field">Keep how many on hand? (optional)
+      <input id="i-keep" type="number" min="0" max="99" step="1" inputmode="numeric" placeholder="Leave blank to skip">
+    </label>
+    <p class="hint">It goes on your list when you have fewer than that.</p>
     <p id="i-error" class="error" role="alert" hidden></p>
     <div class="dialog-actions">
       <span class="spacer"></span>
@@ -369,6 +409,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=1.3.0"></script>
+<script src="app.js?v=1.6.0"></script>
 </body>
 </html>

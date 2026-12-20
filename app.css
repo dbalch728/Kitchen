@@ -629,6 +629,31 @@ dialog .segmented button { font-size: 13px; }
   stroke-linecap: round;
 }
 
+/* ---------- Importing a list ---------- */
+
+textarea {
+  display: block;
+  width: 100%;
+  min-height: 170px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  resize: vertical;
+}
+.paste-row { display: flex; align-items: flex-start; gap: 6px; padding: 12px 0; border-top: 1px solid var(--border); }
+.paste-row:first-child { padding-top: 0; border-top: 0; }
+.paste-row.is-off .paste-main { opacity: 0.45; }
+.paste-main { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.paste-line { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.paste-line input { flex: 1; }
+.paste-fixed { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+.paste-about { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.paste-row .chips { margin-top: 0; }
+
 /* ---------- Toast ---------- */
 
 .toast {
@@ -659,3 +684,23 @@ dialog .segmented button { font-size: 13px; }
   color: inherit;
   font-weight: 700;
 }
+
+/* "Keep on hand" question */
+.keep-bar {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+dialog .keep-bar { margin-top: 0; }
+.keep-top, .keep-row { display: flex; align-items: center; gap: 10px; }
+.keep-q { flex: 1; min-width: 0; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.keep-bar .stepper { background: var(--surface); }
+.keep-bar .stepper button:disabled { opacity: 0.35; }
+.keep-hint { flex: 1; min-width: 0; margin: 0; font-size: 13px; color: var(--muted); }
+.keep-bar .btn.small { flex: none; }
+/* In the scanner the earlier-scans log makes room while the question shows. */
+.keep-bar:not([hidden]) + .scan-log { display: none; }

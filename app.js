@@ -1,9 +1,10 @@
 'use strict';
 (() => {
-  const APP_VERSION = '1.3.0';
+  const APP_VERSION = '1.6.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
+  const PAST_SORTS = ['out', 'category', 'aisle', 'recent']; // the orders the Past items sheet offers
 
   const LOCATIONS = [
     { id: 'pantry', name: 'Pantry' },
@@ -145,7 +146,7 @@
     const idOf = Object.fromEntries(stops.map((s) => [s.name, s.id]));
     return {
       schema: 2,
-      settings: { expiringDays: 7, lastExport: '', storeId: '', storeName: '', flipSides: false },
+      settings: { expiringDays: 7, lastExport: '', storeId: '', storeName: '', flipSides: false, pastSort: 'out' },
       stops,
       areaMap: {},
       aliases: {},
@@ -186,6 +187,7 @@
     s.settings.storeId = /^[0-9A-Za-z]{8}$/.test(set.storeId) ? set.storeId : '';
     s.settings.storeName = s.settings.storeId ? str(set.storeName, 80) : '';
     s.settings.flipSides = !!set.flipSides;
+    s.settings.pastSort = PAST_SORTS.includes(set.pastSort) ? set.pastSort : 'out';
 
     const stopIds = new Set();
     if (!v1) {
@@ -250,6 +252,7 @@
       const onList = !!it.onList;
       const stopId = stopIds.has(it.stopId) ? it.stopId : '';
       const spot = stopId && it.stopSource === 'kroger' ? cleanSpot(it.kroger) : null;
+      const bought = parseISO(it.bought) ? it.bought : '';
       s.items.push({
         id,
         name,
@@ -259,6 +262,7 @@
         qty: num(it.qty),
         unit: str(it.unit, 16),
         min: num(it.min),
+        asked: !!it.asked || num(it.min) > 0,
         expiry: parseISO(it.expiry) ? it.expiry : '',
         onList,
         listQty: num(it.listQty) || 1,
@@ -270,7 +274,8 @@
         choices: stopId || !Array.isArray(it.choices) ? [] : it.choices.map(cleanSpot).filter(Boolean).slice(0, 4),
         looked: parseISO(it.looked) ? it.looked : '',
         codes: cleanCodes(it.codes, seenCodes),
-        bought: parseISO(it.bought) ? it.bought : '',
+        bought,
+        buys: Math.max(bought ? 1 : 0, clampInt(it.buys, 0, 99999, 0)),
       });
     }
     return s;
@@ -382,6 +387,7 @@
       qty: num(p.qty),
       unit: '',
       min: 0,
+      asked: false,
       expiry: '',
       onList: !!p.onList,
       listQty: 1,
@@ -394,6 +400,7 @@
       looked: '',
       codes: [],
       bought: '',
+      buys: 0,
     };
   }
 
@@ -429,6 +436,13 @@
     it.inCart = false;
     it.auto = false;
     it.listQty = 1;
+  }
+
+  // Notes a purchase: the day, and a count of the separate days the item was bought on.
+  function markBought(it) {
+    const today = toISO(new Date());
+    if (it.bought !== today) it.buys = (it.buys || 0) + 1;
+    it.bought = today;
   }
 
   // Puts an item the app already knows on the grocery list.
@@ -665,14 +679,40 @@
   // Lookups run one at a time, in the background, so adding items is never held up.
   let chain = Promise.resolve();
   let lookupWarned = false;
-  function queueLookup(id) {
+  function queueLookup(id, quiet) {
     if (!lookupReady()) return;
     chain = chain.then(async () => {
       try {
         const outcome = await lookupItem(id);
         const it = state.items.find((i) => i.id === id);
         const undoShowing = !$('#toast').hidden && !!$('#toast .toast-undo');
-        if (outcome === 'set' && it && !undoShowing) toast(`${it.name}: ${stopById(it.stopId).name}`);
+        if (outcome === 'set' && it && !undoShowing && !quiet) toast(`${it.name}: ${stopById(it.stopId).name}`);
+      } catch (err) {
+        if (!lookupWarned) {
+          lookupWarned = true;
+          toast('Aisle lookup failed. ' + err.message);
+        }
+      }
+    });
+  }
+
+  // For an item whose barcode is known: files it at that exact product's shelf spot.
+  // When Kroger has no spot for the product at this store, it falls back to a search by name.
+  function queueProductLookup(id, code) {
+    if (!lookupReady()) return;
+    chain = chain.then(async () => {
+      try {
+        const product = await fetchProduct(code);
+        const it = state.items.find((i) => i.id === id); // the data may have been replaced while waiting
+        if (!it || it.stopSource === 'manual') return;
+        const spot = product ? productSpot(product) : null;
+        if (spot && applySpot(it, spot)) {
+          it.looked = toISO(new Date());
+          save();
+          render();
+        } else if (!it.stopId && !it.choices.length && !it.looked) {
+          await lookupItem(id);
+        }
       } catch (err) {
         if (!lookupWarned) {
           lookupWarned = true;
@@ -853,7 +893,7 @@
   function applyScan(it) {
     if (scan.mode === 'in') {
       it.tracked = true;
-      it.bought = toISO(new Date());
+      markBought(it);
       setQty(it, it.qty + 1);
       return `${it.name}: ${fmtQty(it.qty)} in stock now`;
     }
@@ -930,9 +970,17 @@
     p.replaceChildren(el('span', { text }));
     if (undoSnap) {
       p.append(el('button', { class: 'btn small', type: 'button', text: 'Undo', onclick: () => {
+        const cur = keep && keep.host === '#scan-keep' ? keepItem() : null;
+        const kept = cur && cur.min > 0 ? { id: cur.id, min: cur.min } : null;
+        keep = null;
         restore(undoSnap);
+        // A keep-on-hand number that was just set outlives the undone scan.
+        const back = kept ? state.items.find((i) => i.id === kept.id) : null;
+        if (back && back.tracked) commit(() => { back.min = kept.min; back.asked = true; syncLowStock(back); });
         scan.shown = '';
-        scan.last = '';
+        // The barcode is often still in front of the camera. It stays ignored until it has
+        // been out of view for a moment, or the scan would be redone straight away.
+        scan.lastAt = Date.now();
         setScanStatus('Undone.');
       } }));
     }
@@ -972,6 +1020,7 @@
   }
 
   async function openScanner(mode) {
+    closeKeep();
     scan.open = true;
     scan.paused = false;
     scan.last = '';
@@ -1057,6 +1106,8 @@
     const snap = snapshot();
     let it = findByCode(code);
     let fresh = false;
+    const answer = {};
+    closeKeep();
     scanFeedback();
     if (!it) {
       let product = null;
@@ -1066,19 +1117,26 @@
         try { product = await fetchProduct(code); } catch (err) { problem = err.message; }
       }
       if (!scan.open) return;
-      it = await identify(code, product, problem);
+      it = await identify(code, product, problem, answer);
       if (!it) {
         setScanStatus('Skipped. Nothing was saved.');
         return;
       }
       fresh = true;
     }
-    const text = applyScan(it);
+    const wasOnList = it.onList;
+    let text = applyScan(it);
+    if (answer.kept) {
+      // A keep-on-hand number given on the New barcode screen applies straight away.
+      syncLowStock(it);
+      if (!wasOnList && it.onList && !text.includes('your list')) text += ', added to your list';
+    }
     save();
     render();
     if (scan.shown) logScan(scan.shown);
     scan.shown = text;
     setScanStatus(text, snap);
+    askKeep(it, '#scan-keep');
     if (fresh && !it.stopId && !it.looked) queueLookup(it.id);
   }
 
@@ -1097,7 +1155,7 @@
 
   // Asks what a barcode that has not been seen before is.
   // Resolves with the item it now belongs to, or null if skipped.
-  function identify(code, product, problem) {
+  function identify(code, product, problem, answer = {}) {
     return new Promise((resolve) => {
       const d = $('#identify-dialog');
       let result = null;
@@ -1107,8 +1165,16 @@
         : lookupReady() ? 'Kroger does not list this barcode at your store.'
         : 'The Kroger lookup is not set up, so the app cannot name it.';
       $('#i-name').value = product ? shortName(product) : '';
+      $('#i-keep').value = '';
       showError('#i-error', '');
       const link = (it) => {
+        const k = clampInt($('#i-keep').value, 0, KEEP_MAX, 0);
+        if (k > 0) {
+          it.min = k;
+          it.asked = true;
+          it.tracked = true; // a number to keep on hand only works for a counted item
+          answer.kept = true;
+        }
         result = attachCode(it, code, product);
         d.close();
       };
@@ -1128,6 +1194,7 @@
         let categoryId = suggestCategory(name);
         if (categoryId === 'other' && product) categoryId = suggestCategory(product.name);
         const it = newItem({ name, categoryId });
+        it.asked = true; // the question was on this screen
         state.items.push(it);
         link(it);
       };
@@ -1154,6 +1221,7 @@
     else if (tab === 'expiring') renderExpiring();
     else renderSetup();
     if ($('#past-dialog').open) renderPast();
+    drawKeep();
   }
 
   function setBadge(sel, n) {
@@ -1192,7 +1260,7 @@
     const cart = onList.filter((i) => i.inCart).sort(byName);
 
     if (!onList.length) {
-      body.append(emptyState('Your list is empty', 'Add items above, or tap the clock button to pick from past items. Inventory items with a low-stock level add themselves when they run low.'));
+      body.append(emptyState('Your list is empty', 'Add items above, or tap the clock button to pick from past items. Items with a keep-on-hand number add themselves when they run low.'));
     }
     const placedIds = new Set();
     for (const s of state.stops) {
@@ -1284,7 +1352,91 @@
         state.items.push(it);
       }
     });
+    askKeep(it, '#keep-bar');
     if (!it.stopId && !it.choices.length && !it.looked) queueLookup(it.id);
+  }
+
+  // ----- "Keep on hand" question -----
+  // Asked once per item, the first time it is typed in or scanned. The answer is the item's
+  // low-stock number (min), so it is remembered and can be changed on the item's screen.
+  const KEEP_MAX = 99;
+  const KEEP_HOSTS = ['#keep-bar', '#scan-keep'];
+  let keep = null; // { id, host, baseQty, lastQty } while a question is showing
+
+  const keepItem = () => (keep ? state.items.find((i) => i.id === keep.id) || null : null);
+
+  function askKeep(it, host) {
+    keep = null;
+    if (it && it.tracked && !it.asked) {
+      it.asked = true; // asked once; leaving the bar alone counts as "no"
+      save();
+      const byHand = it.onList && !it.auto && !it.inCart;
+      keep = { id: it.id, host, baseQty: byHand ? it.listQty : 0, lastQty: byHand ? it.listQty : -1 };
+    }
+    drawKeep();
+  }
+
+  function closeKeep() {
+    if (!keep) return;
+    keep = null;
+    drawKeep();
+  }
+
+  function setKeep(n) {
+    const it = keepItem();
+    if (!it) return closeKeep();
+    const k = keep;
+    commit(() => {
+      it.min = clampInt(n, 0, KEEP_MAX, 0);
+      it.asked = true;
+      syncLowStock(it);
+      // An entry that was added by hand asks for enough to get back up to the number,
+      // unless its quantity has been changed on the list since the question appeared.
+      if (it.onList && !it.auto && !it.inCart && it.listQty === k.lastQty) {
+        it.listQty = Math.max(k.baseQty, isLow(it) ? needQty(it) : 1);
+        k.lastQty = it.listQty;
+      }
+    });
+  }
+
+  function keepHint(it) {
+    if (!(it.min > 0)) return 'Off. Tap + to have it add itself to your list when you run low.';
+    let tail = '';
+    if (isLow(it) && it.onList && !it.inCart) tail = it.auto ? ', so it is on your list' : `, so your list says buy ${fmtQty(it.listQty)}`;
+    return `Goes on your list when you have fewer than ${fmtQty(it.min)}. You have ${fmtQty(it.qty)} now${tail}.`;
+  }
+
+  function drawKeep() {
+    for (const host of KEEP_HOSTS) {
+      const box = $(host);
+      const mine = !!keep && keep.host === host;
+      const it = mine ? keepItem() : null;
+      const show = !!it && it.tracked && (host === '#scan-keep' ? scan.open : tab === 'list' && it.onList);
+      if (mine && !show) keep = null;
+      if (!show) {
+        box.hidden = true;
+        box.replaceChildren();
+        continue;
+      }
+      const held = box.contains(document.activeElement) ? document.activeElement.dataset.k : '';
+      const n = Math.min(KEEP_MAX, it.min);
+      box.replaceChildren(
+        el('div', { class: 'keep-top' },
+          el('p', { class: 'keep-q' }, 'Keep how many ', el('b', { text: it.name }), ' on hand?'),
+          el('div', { class: 'stepper' },
+            el('button', { type: 'button', 'data-k': 'minus', 'aria-label': 'Keep one fewer on hand: ' + it.name, disabled: n <= 0, onclick: () => setKeep(Math.ceil(n) - 1), text: '\u2212' }),
+            el('span', { class: 'stepper-value', text: n > 0 ? fmtQty(n) : 'Off' }),
+            el('button', { type: 'button', 'data-k': 'plus', 'aria-label': 'Keep one more on hand: ' + it.name, disabled: n >= KEEP_MAX, onclick: () => setKeep(Math.floor(n) + 1), text: '+' }))),
+        el('div', { class: 'keep-row' },
+          el('p', { class: 'keep-hint', text: keepHint(it) }),
+          el('button', { class: 'btn small', type: 'button', 'data-k': 'done', text: 'Done', onclick: closeKeep })));
+      box.hidden = false;
+      if (held) {
+        const again = box.querySelector(`[data-k="${held}"]`);
+        const target = again && !again.disabled ? again : box.querySelector('[data-k="plus"]');
+        if (target && !target.disabled) target.focus();
+      }
+    }
   }
 
   // ----- Past items -----
@@ -1293,6 +1445,7 @@
   let pastTouched = new Set(); // rows changed since the sheet opened; they stay put so a mis-tap is easy to reverse
 
   function openPast() {
+    closeKeep();
     pastTouched = new Set();
     $('#past-search').value = '';
     renderPast();
@@ -1301,15 +1454,46 @@
     dlg.scrollTop = 0;
   }
 
+  // Splits past items into headed groups for the chosen order. A null title means no heading.
+  function pastGroups(items, mode) {
+    const groups = [];
+    const push = (title, rows, pill) => { if (rows.length) groups.push({ title, rows, pill: !!pill }); };
+    if (mode === 'category') {
+      const cats = state.categories.slice().sort((a, b) => ((a.id === 'other') - (b.id === 'other')) || byName(a, b));
+      const known = new Set(cats.map((c) => c.id));
+      for (const c of cats) {
+        push(c.name, items.filter((i) => i.categoryId === c.id || (c.id === 'other' && !known.has(i.categoryId))).sort(byName));
+      }
+    } else if (mode === 'aisle') {
+      // The same walking order as the grocery list.
+      const placed = new Set();
+      for (const st of state.stops) {
+        const rows = items.filter((i) => effectiveStop(i) === st.id).sort(byShelfOrder);
+        rows.forEach((i) => placed.add(i.id));
+        push(st.name, rows, true);
+      }
+      push('No area yet', items.filter((i) => !placed.has(i.id)).sort(byName));
+    } else if (mode === 'recent') {
+      const dated = items.filter((i) => i.bought).sort((a, b) => b.bought.localeCompare(a.bought) || byName(a, b));
+      const undated = items.filter((i) => !i.bought).sort(byName);
+      push(undated.length ? 'Bought most recently' : null, dated);
+      push('No purchase recorded yet', undated);
+    } else {
+      const isOut = (i) => i.tracked && i.qty <= 0;
+      const out = items.filter(isOut).sort(byName);
+      push('Out of stock', out);
+      push(out.length ? 'Other items' : null, items.filter((i) => !isOut(i)).sort(byName));
+    }
+    return groups;
+  }
+
   function renderPast() {
     const dlg = $('#past-dialog');
     const list = $('#past-list');
+    const mode = state.settings.pastSort;
     const q = $('#past-search').value.trim().toLowerCase();
     const known = state.items.filter((i) => !i.onList || pastTouched.has(i.id));
-    const shown = known.filter((i) => !q || i.name.toLowerCase().includes(q)).sort(byName);
-    const isOut = (i) => i.tracked && i.qty <= 0;
-    const out = shown.filter(isOut);
-    const rest = shown.filter((i) => !isOut(i));
+    const shown = known.filter((i) => !q || i.name.toLowerCase().includes(q));
 
     const active = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.past-row') : null;
     const focusId = active ? active.dataset.id : null;
@@ -1323,14 +1507,15 @@
           ? emptyState('Nothing to add', 'Everything the app remembers is already on your list.')
           : emptyState('Nothing here yet', 'Items you add or scan are remembered here once they are off your list.'));
     } else {
-      if (out.length) nodes.push(groupHeader('Out of stock', { count: out.length }), card(out.map(pastRow)));
-      if (rest.length) {
-        if (out.length) nodes.push(groupHeader('Other items', { count: rest.length }));
-        nodes.push(card(rest.map(pastRow)));
+      for (const g of pastGroups(shown, mode)) {
+        if (g.title) nodes.push(groupHeader(g.title, { pill: g.pill, count: g.rows.length }));
+        nodes.push(card(g.rows.map((it) => pastRow(it, mode))));
       }
     }
     list.replaceChildren(...nodes);
 
+    $('#past-sort').hidden = !known.length;
+    $$('#past-sort button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.sort === mode)));
     const added = state.items.filter((i) => i.onList && pastTouched.has(i.id)).length;
     const hint = $('#past-hint');
     hint.hidden = !shown.length;
@@ -1345,10 +1530,22 @@
     }
   }
 
-  function pastRow(it) {
-    const stock = !it.tracked ? null
-      : it.qty <= 0 ? tag('Out', 'danger')
-        : el('span', { text: `\u00b7 ${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''} in stock` });
+  // "today", "3 days ago" for the last week, otherwise the date.
+  function boughtText(it) {
+    const d = daysUntil(it.bought);
+    return 'Bought ' + (d != null && d <= 0 && d >= -6 ? relDays(d) : fmtDate(it.bought));
+  }
+
+  function pastRow(it, mode) {
+    // What the heading already says is left off the line under the name.
+    const words = [];
+    if (mode === 'recent' && it.bought) words.push(boughtText(it));
+    else if (mode !== 'category') words.push(catName(it.categoryId));
+    if (it.tracked && it.qty > 0) words.push(`${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''} in stock`);
+    const tags = [
+      it.tracked && it.qty <= 0 ? tag('Out', 'danger') : null,
+      it.tracked && it.qty > 0 && isLow(it) ? tag('Low', 'warn') : null,
+    ].filter(Boolean);
     return el('button', {
       class: 'row past-row' + (it.onList ? ' is-added' : ''),
       type: 'button',
@@ -1360,10 +1557,9 @@
         el('span', { class: 'row-name' },
           it.name,
           it.codes.length ? el('span', { class: 'mini-icon', role: 'img', 'aria-label': 'Barcode saved' }, icon(ICON_BARCODE)) : null),
-        el('span', { class: 'row-sub' },
-          el('span', { text: catName(it.categoryId) }),
-          stock,
-          it.tracked && it.qty > 0 && isLow(it) ? tag('Low', 'warn') : null)),
+        words.length || tags.length ? el('span', { class: 'row-sub' },
+          words.length ? el('span', { text: words.join(' \u00b7 ') }) : null,
+          tags) : null),
       el('span', { class: 'past-mark', text: it.onList ? '\u2713 On list' : '+ Add' }));
   }
 
@@ -1382,7 +1578,7 @@
     for (const it of cart) {
       const bought = it.listQty;
       takeOffList(it);
-      it.bought = toISO(new Date());
+      markBought(it);
       if (it.tracked) {
         setQty(it, it.qty + bought);
         restocked.push(it);
@@ -1860,6 +2056,7 @@
       it.location = LOCATIONS.some((l) => l.id === $('#f-location').value) ? $('#f-location').value : 'pantry';
       it.unit = str($('#f-unit').value, 16);
       it.min = num($('#f-min').value);
+      if (it.min > 0) it.asked = true;
       setQty(it, it.tracked ? $('#f-qty').value : it.qty);
       const date = $('#f-expiry').value;
       it.expiry = it.tracked && parseISO(date) ? date : '';
@@ -2042,6 +2239,248 @@
     toast(added ? `${plural(added, 'aisle')} added` : 'Those aisles are already in your layout');
   }
 
+  // ---------- Importing a pasted list ----------
+  // Reads a list copied from Notes or exported from the Kroger app. A Kroger line looks like
+  //   * Product name - size: 0001234567890 | qty. 2
+  // where the 13 digits are Kroger's product number: the barcode without its last digit.
+
+  const HOUSE_BRANDS = ['Simple Truth Organic', 'Simple Truth', 'Private Selection', 'Heritage Farm', 'Smart Way', 'Kroger', 'Big K', 'Comforts', 'Pet Pride', 'Abound', 'Luvsome', 'HemisFares'];
+  const LIST_BULLET = /^\s*(?:[-*\u2022\u2023\u25e6\u2013\u2014\u00b7]+\s*|\[[ xX]?\]\s*|[\u2610\u2611\u2612]\s*|\d{1,3}[.)]\s+)/;
+  const KROGER_TAIL = /(?::\s*(\d{13}))?\s*(?:\|\s*qty\.?\s*:?\s*(\d{1,3}))?\s*$/i;
+  const END_SIZE = /,\s*\d[\d./]*\s*(?:fl\.?\s*oz|oz|lbs?|ct|count|pk|pack|gal|qt|pt|ml|kg|g|l)\b\.?\s*$/i;
+  const MAX_IMPORT = 200;
+
+  // A shorter name to start from: no store brand, no trademark signs, no pack size on the end.
+  function suggestName(desc) {
+    const whole = String(desc).replace(/\s+/g, ' ').trim();
+    let n = whole;
+    const lower = n.toLowerCase();
+    const house = HOUSE_BRANDS.find((b) => lower.startsWith(b.toLowerCase()) && /^[\u00ae\u2122]?\s/.test(n.slice(b.length)));
+    if (house) {
+      const rest = n.slice(house.length).replace(/^[\u00ae\u2122]?\s+/, '');
+      if (rest.length > 2) n = rest;
+    } else {
+      // Another maker's name ends at its trademark sign, when that comes early and leaves a real name behind.
+      const mark = n.search(/[\u00ae\u2122]/);
+      if (mark > 0) {
+        const rest = n.slice(mark + 1).trim();
+        if (n.slice(0, mark).trim().split(' ').length <= 3 && rest.split(' ').length >= 2) n = rest;
+      }
+    }
+    n = n.replace(/[\u00ae\u2122\u00a9]/g, '').replace(/\s+/g, ' ').trim();
+    for (let i = 0; i < 4; i++) {
+      const before = n;
+      n = n.replace(/\s*\([^()]*\)\s*$/, '').replace(END_SIZE, '').trim();
+      if (n === before) break;
+    }
+    n = n.replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
+    if (!n) n = whole;
+    return n ? (n[0].toUpperCase() + n.slice(1)).slice(0, 80).trim() : '';
+  }
+
+  // Turns pasted text into rows: what the line says, its size, how many, and its barcode when the line gives one.
+  function parseList(text) {
+    const lines = String(text || '').slice(0, 60000).split(/\r\n|\r|\n|\u2028/).map((l) => l.trim()).filter(Boolean);
+    const bulleted = lines.filter((l) => LIST_BULLET.test(l)).length;
+    // When most lines are bulleted, the others are headings or notes around the list.
+    const bulletsOnly = lines.length >= 3 && bulleted / lines.length >= 0.6;
+    const rows = [];
+    rows.more = false;
+    for (const line of lines) {
+      if (bulletsOnly && !LIST_BULLET.test(line)) continue;
+      let body = line.replace(LIST_BULLET, '').trim();
+      const tail = KROGER_TAIL.exec(body);
+      const id = tail && tail[1] ? tail[1] : '';
+      let qty = tail && tail[2] ? clampInt(tail[2], 1, 99, 1) : 0;
+      if (tail) body = body.slice(0, tail.index).trim();
+      let size = '';
+      if (id) {
+        const cut = body.lastIndexOf(' - ');
+        if (cut > 0) { size = body.slice(cut + 3).trim(); body = body.slice(0, cut).trim(); }
+      } else if (!qty) {
+        const lead = /^(\d{1,2})\s*[x\u00d7]\s+(.+)$/i.exec(body);
+        const end = lead ? null : /^(.+?)\s+[x\u00d7]\s*(\d{1,2})$/i.exec(body);
+        if (lead) { qty = clampInt(lead[1], 1, 99, 1); body = lead[2].trim(); }
+        else if (end) { qty = clampInt(end[2], 1, 99, 1); body = end[1].trim(); }
+      }
+      const desc = str(body, 160);
+      if (!/[\p{L}\p{N}]/u.test(desc)) continue;
+      const code = (id && canonCode(id + checkDigit(id))) || '';
+      const twin = rows.find((r) => (code ? r.code === code : !r.code && sameText(r.desc, desc)));
+      if (twin) { twin.qty = Math.min(99, twin.qty + (qty || 1)); continue; }
+      if (rows.length >= MAX_IMPORT) { rows.more = true; break; }
+      rows.push({ desc, size: str(size, 40), qty: qty || 1, code });
+    }
+    return rows;
+  }
+
+  const looksLikeList = (text) => {
+    const lines = String(text || '').split(/\r\n|\r|\n/).filter((l) => l.trim());
+    return lines.length >= 2 || (lines.length === 1 && /:\s*\d{13}\s*(?:\||$)/.test(lines[0]));
+  };
+
+  const paste = { step: 'text', rows: [], more: false };
+
+  function openPaste(text) {
+    closeKeep();
+    paste.rows = [];
+    $('#paste-text').value = text || '';
+    $('#paste-rows').replaceChildren();
+    showError('#paste-error', '');
+    setPasteStep('text');
+    $('#paste-dialog').showModal();
+    if (text) readPaste();
+    else $('#paste-text').focus();
+  }
+
+  function setPasteStep(step) {
+    paste.step = step;
+    $('#paste-step-text').hidden = step !== 'text';
+    $('#paste-step-review').hidden = step !== 'review';
+    $('#paste-back').hidden = step !== 'review';
+    updatePaste();
+  }
+
+  // The item a row will land on: the owner of its barcode, or an item with the same name.
+  const pasteTarget = (r) => (r.code && findByCode(r.code)) || findByName(str(r.name, 80)) || null;
+
+  function pasteStatus(r) {
+    const it = pasteTarget(r);
+    if (it) return it.onList ? { text: 'On list', kind: 'info' } : { text: 'Have it', kind: 'info' };
+    return str(r.name, 80) ? { text: 'New', kind: '' } : { text: 'Needs a name', kind: 'danger' };
+  }
+
+  function updatePaste() {
+    const go = $('#paste-go');
+    if (paste.step === 'text') {
+      go.textContent = 'Read list';
+      go.disabled = false;
+      return;
+    }
+    const ticked = paste.rows.filter((r) => r.include);
+    const fresh = ticked.filter((r) => !pasteTarget(r)).length;
+    go.textContent = `Add ${ticked.length} to list`;
+    go.disabled = !ticked.length;
+    $('#paste-summary').textContent = `${plural(paste.rows.length, 'item')} found, ${ticked.length} ticked: ${fresh} new, ${ticked.length - fresh} you already have. `
+      + 'Shorten any names you like, then add them.'
+      + (paste.more ? ` Only the first ${MAX_IMPORT} lines were read.` : '');
+  }
+
+  function readPaste() {
+    const rows = parseList($('#paste-text').value);
+    if (!rows.length) {
+      showError('#paste-error', 'No items found. Paste a list with one item on each line.');
+      return;
+    }
+    showError('#paste-error', '');
+    paste.more = rows.more;
+    paste.rows = rows.map((r) => {
+      const known = r.code ? findByCode(r.code) : null;
+      return { ...r, known: !!known, name: known ? known.name : suggestName(r.desc), include: true };
+    });
+    $('#paste-rows').replaceChildren(...paste.rows.map(pasteRow));
+    setPasteStep('review');
+    $('#paste-dialog').scrollTop = 0;
+  }
+
+  function pasteRow(r) {
+    const status = el('span', { class: 'tag' });
+    const showStatus = () => {
+      const st = pasteStatus(r);
+      status.className = 'tag' + (st.kind ? ' ' + st.kind : '');
+      status.textContent = st.text;
+    };
+    const nameBox = r.known
+      ? el('span', { class: 'paste-fixed', text: r.name })
+      : el('input', {
+        type: 'text',
+        value: r.name,
+        maxlength: '80',
+        enterkeyhint: 'done',
+        autocomplete: 'off',
+        autocapitalize: 'sentences',
+        'aria-label': 'Name for ' + r.desc,
+        oninput: (e) => { r.name = e.target.value; showError('#paste-error', ''); showStatus(); updatePaste(); },
+        // "Done" on the keyboard only puts the keyboard away; it must not add the whole list.
+        onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } },
+      });
+    const likes = r.known ? [] : itemsLike(r.desc, '').slice(0, 3);
+    const row = el('div', { class: 'paste-row' },
+      el('label', { class: 'check' }, el('input', {
+        type: 'checkbox',
+        checked: r.include,
+        'aria-label': 'Import ' + r.desc,
+        onchange: (e) => { r.include = e.target.checked; row.classList.toggle('is-off', !r.include); showError('#paste-error', ''); updatePaste(); },
+      })),
+      el('div', { class: 'paste-main' },
+        el('div', { class: 'paste-line' }, nameBox, status),
+        likes.length ? el('div', { class: 'chips' }, likes.map((it) => el('button', {
+          class: 'chip',
+          type: 'button',
+          text: 'Same as ' + it.name,
+          onclick: () => { r.name = it.name; nameBox.value = it.name; showError('#paste-error', ''); showStatus(); updatePaste(); },
+        }))) : null,
+        el('p', { class: 'paste-about', text: [r.desc, r.size, r.qty > 1 ? 'qty ' + r.qty : ''].filter(Boolean).join(' \u00b7 ') })));
+    showStatus();
+    return row;
+  }
+
+  function applyImport() {
+    const picked = paste.rows.filter((r) => r.include);
+    if (!picked.length) return;
+    const blankAt = paste.rows.findIndex((r) => r.include && !pasteTarget(r) && !str(r.name, 80));
+    if (blankAt >= 0) {
+      showError('#paste-error', 'Give every ticked item a name, or untick it.');
+      const box = $$('#paste-rows .paste-row')[blankAt].querySelector('input[type="text"]');
+      if (box) box.focus();
+      return;
+    }
+    const snap = snapshot();
+    const want = new Map(); // item -> how many this import asks for
+    const exact = []; // [item id, barcode] pairs to file by product number
+    let fresh = 0;
+    for (const r of picked) {
+      let it = pasteTarget(r);
+      if (!it) {
+        const name = str(r.name, 80);
+        let categoryId = suggestCategory(name);
+        if (categoryId === 'other') categoryId = suggestCategory(r.desc);
+        it = newItem({ name, categoryId });
+        state.items.push(it);
+        fresh++;
+      }
+      want.set(it, (want.get(it) || 0) + r.qty);
+      if (r.code && !findByCode(r.code) && it.codes.length < 20) {
+        it.codes.push(r.code);
+        exact.push([it.id, r.code]);
+      }
+    }
+    for (const [it, qty] of want) {
+      if (!it.onList) {
+        putOnList(it);
+        it.listQty = Math.max(it.listQty, qty);
+      } else if (!it.inCart && qty > it.listQty) {
+        it.listQty = qty;
+        it.auto = false;
+      }
+    }
+    save();
+    render();
+    $('#paste-dialog').close();
+    toast(`${plural(want.size, 'item')} imported: ${fresh} new, ${want.size - fresh} you already had`, snap);
+
+    // Shelf spots arrive in the background: by product number where the list gave one, otherwise by name.
+    const queued = new Set();
+    for (const [id, code] of exact) {
+      if (queued.has(id)) continue;
+      queued.add(id);
+      queueProductLookup(id, code);
+    }
+    for (const it of want.keys()) {
+      if (!queued.has(it.id) && !it.stopId && !it.choices.length && !it.looked) queueLookup(it.id, true);
+    }
+  }
+
   // ---------- Backup ----------
 
   async function exportData() {
@@ -2142,8 +2581,29 @@
   $('#add-name').addEventListener('input', renderSuggestions);
   $('#done-shopping').addEventListener('click', doneShopping);
   $('#past-open').addEventListener('click', openPast);
+  $('#paste-open').addEventListener('click', () => openPaste(''));
+  $('#paste-cancel').addEventListener('click', () => $('#paste-dialog').close());
+  $('#paste-back').addEventListener('click', () => { showError('#paste-error', ''); setPasteStep('text'); });
+  $('#paste-text').addEventListener('input', () => showError('#paste-error', ''));
+  $('#paste-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (paste.step === 'text') readPaste(); else applyImport();
+  });
+  // A whole list pasted into the Add box opens the import instead of becoming one long item.
+  $('#add-name').addEventListener('paste', (e) => {
+    const text = e.clipboardData ? e.clipboardData.getData('text') : '';
+    if (!looksLikeList(text)) return;
+    e.preventDefault();
+    $('#add-name').blur();
+    openPaste(text);
+  });
   $('#past-close').addEventListener('click', () => $('#past-dialog').close());
   $('#past-search').addEventListener('input', renderPast);
+  $$('#past-sort button').forEach((b) => b.addEventListener('click', () => {
+    if (state.settings.pastSort === b.dataset.sort) return;
+    commit(() => { state.settings.pastSort = b.dataset.sort; });
+    $('#past-dialog').scrollTop = 0;
+  }));
 
   $$('#stock-filter button').forEach((b) => b.addEventListener('click', () => { stockFilter = b.dataset.loc; renderStock(); }));
   $('#stock-search').addEventListener('input', (e) => { stockSearch = e.target.value; renderStock(); });
@@ -2209,6 +2669,7 @@
   $('#scan-manual').addEventListener('submit', manualCode);
   $('#scan-dialog').addEventListener('close', () => {
     scan.open = false;
+    closeKeep();
     clearTimeout(scan.timer);
     stopCamera();
   });
