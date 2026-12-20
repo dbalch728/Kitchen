@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=1.0.0">
+<link rel="stylesheet" href="app.css?v=1.1.0">
 </head>
 <body>
 
@@ -28,7 +28,7 @@
       <button class="btn primary" type="submit">Add</button>
     </form>
     <div id="add-suggest" class="chips"></div>
-    <p id="layout-tip" class="hint" hidden>Tip: enter your store's aisles under Setup so this list sorts in walking order.</p>
+    <p id="layout-tip" class="hint" hidden></p>
     <div id="list-body"></div>
     <button id="done-shopping" class="btn primary fab" type="button" hidden></button>
   </section>
@@ -55,14 +55,52 @@
 
   <!-- Setup -->
   <section id="view-setup" class="view" hidden>
+    <details id="kroger-section" class="section">
+      <summary class="group"><span>Kroger aisle lookup</span><span id="kroger-state" class="tag"></span></summary>
+      <p class="hint">Looks up where each item is in your store. It needs the relay you set up on Cloudflare.</p>
+      <form id="relay-form" class="card pad stack" autocomplete="off" novalidate>
+        <label class="field">Relay address
+          <input id="relay-url" type="url" inputmode="url" placeholder="https://..." autocapitalize="none" autocorrect="off" spellcheck="false">
+        </label>
+        <label class="field">Passcode
+          <input id="relay-key" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+        </label>
+        <button id="relay-save" class="btn" type="submit">Save and test</button>
+        <p id="relay-status" class="hint" role="status"></p>
+      </form>
+      <form id="store-form" class="card pad stack" autocomplete="off" novalidate>
+        <p id="store-current" class="hint"></p>
+        <div class="with-button">
+          <input id="store-zip" type="text" inputmode="numeric" maxlength="5" placeholder="Zip code" aria-label="Zip code">
+          <button id="store-find" class="btn" type="submit">Find stores</button>
+        </div>
+        <div id="store-results" class="stack"></div>
+      </form>
+      <div class="card pad stack">
+        <p class="hint">Checks every item that has not been looked up before. Items you filed by hand are left alone.</p>
+        <button id="lookup-all" class="btn" type="button">Look up items not yet checked</button>
+        <p id="lookup-progress" class="hint" role="status" hidden></p>
+      </div>
+    </details>
+
     <h2 class="group">Store layout</h2>
-    <p class="hint">Put the categories in the order you walk the store and enter each one's aisle. Drag the handle or use the arrows to reorder. Tap a name to rename it.</p>
+    <p class="hint">List the parts of the store in the order you walk it. Drag the handle or use the arrows to reorder. Tap a name to rename it, combine it with another, or delete it.</p>
     <div id="layout-list" class="card"></div>
-    <button id="category-add" class="btn" type="button">Add category</button>
+    <div class="button-row gap-top">
+      <button id="aisles-add" class="btn" type="button">Add numbered aisles</button>
+      <button id="stop-add" class="btn" type="button">Add area</button>
+    </div>
+
+    <details id="category-section" class="section">
+      <summary class="group"><span>Categories</span></summary>
+      <p class="hint">Each category can have a usual area. It is used for items Kroger has no location for. Tap a name to rename or delete it.</p>
+      <div id="category-list" class="card"></div>
+      <button id="category-add" class="btn" type="button">Add category</button>
+    </details>
 
     <h2 class="group">Expiring soon</h2>
     <div class="card pad">
-      <label class="inline-field">Show items that expire within
+      <label class="inline-field">Show items expiring within
         <input id="expiring-days" type="number" min="1" max="60" step="1" inputmode="numeric" aria-label="Days">
         days
       </label>
@@ -109,7 +147,7 @@
 <!-- Add or edit an item -->
 <dialog id="item-dialog" aria-labelledby="item-title">
   <form id="item-form" novalidate>
-    <h2 id="item-title">Edit item</h2>
+    <h2 id="item-title" tabindex="-1" autofocus>Edit item</h2>
     <label class="field">Name
       <input id="f-name" type="text" maxlength="80" autocomplete="off" autocapitalize="sentences">
     </label>
@@ -117,6 +155,14 @@
     <label class="field">Category
       <select id="f-category"></select>
     </label>
+    <div class="field">
+      <label for="f-stop">Store area</label>
+      <div class="with-button">
+        <select id="f-stop"></select>
+        <button id="f-lookup" class="btn" type="button">Look up aisle</button>
+      </div>
+    </div>
+    <p id="f-kroger" class="hint" hidden></p>
     <label class="switch-row"><span>On the grocery list</span><input id="f-onlist" type="checkbox"></label>
     <label class="switch-row"><span>Keep in inventory</span><input id="f-tracked" type="checkbox"></label>
     <div id="f-stock-fields" class="stack">
@@ -154,7 +200,7 @@
 <!-- Add or rename a category -->
 <dialog id="category-dialog" aria-labelledby="category-title">
   <form id="category-form" novalidate>
-    <h2 id="category-title">Category</h2>
+    <h2 id="category-title" tabindex="-1" autofocus>Category</h2>
     <label class="field">Name
       <input id="c-name" type="text" maxlength="40" autocomplete="off" autocapitalize="sentences">
     </label>
@@ -168,10 +214,67 @@
   </form>
 </dialog>
 
+<!-- Add or edit a store area -->
+<dialog id="stop-dialog" aria-labelledby="stop-title">
+  <form id="stop-form" novalidate>
+    <h2 id="stop-title" tabindex="-1" autofocus>Area</h2>
+    <label class="field">Name
+      <input id="s-name" type="text" maxlength="40" autocomplete="off" autocapitalize="sentences">
+    </label>
+    <p id="s-error" class="error" role="alert" hidden></p>
+    <p id="s-areas" class="hint" hidden></p>
+    <label id="s-merge-field" class="field">Combine into another area
+      <select id="s-merge"></select>
+    </label>
+    <div class="dialog-actions">
+      <button id="s-delete" class="btn danger" type="button">Delete</button>
+      <span class="spacer"></span>
+      <button id="s-cancel" class="btn" type="button">Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Add a run of numbered aisles -->
+<dialog id="aisles-dialog" aria-labelledby="aisles-title">
+  <form id="aisles-form" novalidate>
+    <h2 id="aisles-title">Add numbered aisles</h2>
+    <p class="hint">Adds one area for each aisle number. Aisles already in your layout are skipped.</p>
+    <div class="field-row">
+      <label class="field">First aisle
+        <input id="a-from" type="number" min="1" max="99" step="1" inputmode="numeric">
+      </label>
+      <label class="field">Last aisle
+        <input id="a-to" type="number" min="1" max="99" step="1" inputmode="numeric">
+      </label>
+    </div>
+    <p id="a-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button id="a-cancel" class="btn" type="button">Cancel</button>
+      <button class="btn primary" type="submit">Add</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Choose between the places Kroger suggested -->
+<dialog id="pick-dialog" aria-labelledby="pick-title">
+  <div class="dialog-body">
+    <h2 id="pick-title"></h2>
+    <p id="pick-hint" class="hint"></p>
+    <div id="pick-list" class="stack"></div>
+    <div class="dialog-actions">
+      <button id="pick-none" class="btn" type="button">None of these</button>
+      <span class="spacer"></span>
+      <button id="pick-cancel" class="btn" type="button">Cancel</button>
+    </div>
+  </div>
+</dialog>
+
 <!-- Use-by dates for items just bought -->
 <dialog id="putaway-dialog" aria-labelledby="putaway-title">
   <form id="putaway-form" novalidate>
-    <h2 id="putaway-title">Use-by dates</h2>
+    <h2 id="putaway-title" tabindex="-1" autofocus>Use-by dates</h2>
     <p class="hint">These went into your inventory. Add use-by dates for the ones you want tracked, or skip.</p>
     <div id="putaway-list" class="stack"></div>
     <div class="dialog-actions">
@@ -197,6 +300,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=1.0.0"></script>
+<script src="app.js?v=1.1.0"></script>
 </body>
 </html>

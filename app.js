@@ -1,7 +1,8 @@
 'use strict';
 (() => {
-  const APP_VERSION = '1.0.0';
+  const APP_VERSION = '1.1.0';
   const STORAGE_KEY = 'kitchen.data.v1';
+  const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
 
   const LOCATIONS = [
     { id: 'pantry', name: 'Pantry' },
@@ -9,14 +10,17 @@
     { id: 'freezer', name: 'Freezer' },
   ];
 
-  // Starting categories. "loc" is where items of that kind usually live, and
-  // "kw" are the words used to guess the category of a newly typed item.
+  // Store areas every new layout starts with. Numbered aisles are added by you or by Kroger lookups.
+  const DEFAULT_STOPS = ['Produce', 'Deli', 'Bakery', 'Meat', 'Seafood', 'Dairy'];
+
+  // Starting categories. "loc" is where items of that kind usually live at home, "stop" is the
+  // store area they usually sit in, and "kw" are words used to guess the category of a new item.
   const CATEGORY_SEED = [
-    { id: 'produce', name: 'Produce', loc: 'fridge', kw: ['apple', 'banana', 'orange', 'lemon', 'lime', 'grape', 'berry', 'strawberry', 'blueberry', 'raspberry', 'blackberry', 'melon', 'watermelon', 'cantaloupe', 'peach', 'pear', 'plum', 'cherry', 'mango', 'pineapple', 'kiwi', 'avocado', 'tomato', 'potato', 'sweet potato', 'onion', 'garlic', 'carrot', 'celery', 'lettuce', 'spinach', 'kale', 'cabbage', 'broccoli', 'cauliflower', 'cucumber', 'zucchini', 'squash', 'pepper', 'mushroom', 'corn', 'cilantro', 'parsley', 'basil', 'ginger', 'salad', 'fruit', 'vegetable', 'scallion', 'asparagus', 'green bean', 'pea', 'radish', 'beet', 'eggplant', 'pumpkin', 'herb'] },
-    { id: 'bakery', name: 'Bakery', loc: 'pantry', kw: ['bagel', 'muffin', 'donut', 'doughnut', 'croissant', 'cake', 'cupcake', 'pie', 'pastry', 'baguette', 'danish', 'dinner roll', 'cinnamon roll'] },
-    { id: 'deli', name: 'Deli', loc: 'fridge', kw: ['deli', 'lunch meat', 'salami', 'prosciutto', 'pepperoni', 'hummus', 'rotisserie chicken'] },
-    { id: 'meat', name: 'Meat & Seafood', loc: 'fridge', kw: ['chicken', 'beef', 'pork', 'steak', 'bacon', 'sausage', 'turkey', 'ham', 'hamburger', 'lamb', 'fish', 'salmon', 'shrimp', 'cod', 'tilapia', 'crab', 'hot dog', 'brat', 'rib', 'meatball', 'burger'] },
-    { id: 'dairy', name: 'Dairy & Eggs', loc: 'fridge', kw: ['milk', 'cheese', 'butter', 'yogurt', 'cream', 'sour cream', 'cream cheese', 'cottage cheese', 'egg', 'half and half', 'creamer', 'margarine', 'kefir'] },
+    { id: 'produce', name: 'Produce', loc: 'fridge', stop: 'Produce', kw: ['apple', 'banana', 'orange', 'lemon', 'lime', 'grape', 'berry', 'strawberry', 'blueberry', 'raspberry', 'blackberry', 'melon', 'watermelon', 'cantaloupe', 'peach', 'pear', 'plum', 'cherry', 'mango', 'pineapple', 'kiwi', 'avocado', 'tomato', 'potato', 'sweet potato', 'onion', 'garlic', 'carrot', 'celery', 'lettuce', 'spinach', 'kale', 'cabbage', 'broccoli', 'cauliflower', 'cucumber', 'zucchini', 'squash', 'pepper', 'mushroom', 'corn', 'cilantro', 'parsley', 'basil', 'ginger', 'salad', 'fruit', 'vegetable', 'scallion', 'asparagus', 'green bean', 'pea', 'radish', 'beet', 'eggplant', 'pumpkin', 'herb'] },
+    { id: 'bakery', name: 'Bakery', loc: 'pantry', stop: 'Bakery', kw: ['bagel', 'muffin', 'donut', 'doughnut', 'croissant', 'cake', 'cupcake', 'pie', 'pastry', 'baguette', 'danish', 'dinner roll', 'cinnamon roll'] },
+    { id: 'deli', name: 'Deli', loc: 'fridge', stop: 'Deli', kw: ['deli', 'lunch meat', 'salami', 'prosciutto', 'pepperoni', 'hummus', 'rotisserie chicken'] },
+    { id: 'meat', name: 'Meat & Seafood', loc: 'fridge', stop: 'Meat', kw: ['chicken', 'beef', 'pork', 'steak', 'bacon', 'sausage', 'turkey', 'ham', 'hamburger', 'lamb', 'fish', 'salmon', 'shrimp', 'cod', 'tilapia', 'crab', 'hot dog', 'brat', 'rib', 'meatball', 'burger'] },
+    { id: 'dairy', name: 'Dairy & Eggs', loc: 'fridge', stop: 'Dairy', kw: ['milk', 'cheese', 'butter', 'yogurt', 'cream', 'sour cream', 'cream cheese', 'cottage cheese', 'egg', 'half and half', 'creamer', 'margarine', 'kefir'] },
     { id: 'frozen', name: 'Frozen', loc: 'freezer', kw: ['ice cream', 'ice', 'pizza', 'popsicle', 'waffle', 'fries', 'tater tot', 'sorbet', 'gelato', 'corn dog', 'fish stick'] },
     { id: 'bread', name: 'Bread', loc: 'pantry', kw: ['bread', 'bun', 'tortilla', 'pita', 'english muffin', 'wrap', 'naan'] },
     { id: 'breakfast', name: 'Breakfast & Cereal', loc: 'pantry', kw: ['cereal', 'oatmeal', 'oat', 'granola', 'pancake mix', 'syrup', 'pop tart', 'grits'] },
@@ -36,6 +40,7 @@
     { id: 'other', name: 'Other', loc: 'pantry', kw: [] },
   ];
   const SEED_LOC = Object.fromEntries(CATEGORY_SEED.map((c) => [c.id, c.loc]));
+  const SEED_STOP = Object.fromEntries(CATEGORY_SEED.filter((c) => c.stop).map((c) => [c.id, c.stop]));
   const TITLES = { list: 'Grocery list', stock: 'Inventory', expiring: 'Expiring soon', setup: 'Setup' };
 
   // ---------- Small helpers ----------
@@ -88,6 +93,7 @@
   const fmtQty = (n) => String(Math.round(n * 100) / 100);
   const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const sameText = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
   function toISO(d) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -119,37 +125,114 @@
     return n > 0 ? `in ${n} days` : `${-n} days ago`;
   }
 
+  // Turns what was typed in a version 1 aisle box into an area name: "12" becomes "Aisle 12".
+  function aisleLabel(text) {
+    const a = String(text || '').trim();
+    if (!a) return '';
+    return /^\d+[a-z]?$/i.test(a) ? 'Aisle ' + a.toUpperCase() : a;
+  }
+  const aisleNumber = (name) => {
+    const m = /^aisle\s+(\d+)/i.exec(name);
+    return m ? +m[1] : null;
+  };
+
   // ---------- Stored data ----------
 
   function defaultState() {
+    const stops = DEFAULT_STOPS.map((name) => ({ id: uid(), name, placed: true }));
+    const idOf = Object.fromEntries(stops.map((s) => [s.name, s.id]));
     return {
-      schema: 1,
-      settings: { expiringDays: 7, lastExport: '' },
-      categories: CATEGORY_SEED.map((c) => ({ id: c.id, name: c.name, aisle: '' })),
+      schema: 2,
+      settings: { expiringDays: 7, lastExport: '', storeId: '', storeName: '' },
+      stops,
+      areaMap: {},
+      aliases: {},
+      categories: CATEGORY_SEED.map((c) => ({ id: c.id, name: c.name, stopId: idOf[c.stop] || '' })),
       items: [],
     };
   }
 
-  // Checks and tidies data read from storage or from a backup file.
+  function cleanSpot(k) {
+    if (!k || typeof k !== 'object') return null;
+    const area = str(k.area, 40);
+    if (!area) return null;
+    const bay = clampInt(k.bay, 0, 9999, 0);
+    return {
+      area,
+      number: str(String(k.number == null ? '' : k.number), 6),
+      side: /^[LR]$/.test(k.side) ? k.side : '',
+      bay: bay >= 900 ? 0 : bay, // Kroger uses 999 for "no particular bay"
+      shelf: clampInt(k.shelf, 0, 99, 0),
+      product: str(k.product, 80),
+      upc: str(k.upc, 20),
+      at: parseISO(k.at) ? k.at : '',
+      label: str(k.label, 40),
+    };
+  }
+
+  // Checks and tidies data read from storage or from a backup file. Data saved by
+  // version 1 (no "stops") is converted: each aisle typed on a category becomes an area.
   function normalize(raw) {
     if (!raw || typeof raw !== 'object' || !Array.isArray(raw.categories) || !Array.isArray(raw.items)) {
       throw new Error('Not a Kitchen data file');
     }
-    const s = defaultState();
+    const v1 = !Array.isArray(raw.stops);
+    const s = { schema: 2, settings: {}, stops: [], areaMap: {}, aliases: {}, categories: [], items: [] };
     const set = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
     s.settings.expiringDays = clampInt(set.expiringDays, 1, 60, 7);
     s.settings.lastExport = typeof set.lastExport === 'string' ? set.lastExport : '';
+    s.settings.storeId = /^[0-9A-Za-z]{8}$/.test(set.storeId) ? set.storeId : '';
+    s.settings.storeName = s.settings.storeId ? str(set.storeName, 80) : '';
+
+    const stopIds = new Set();
+    if (!v1) {
+      for (const st of raw.stops) {
+        const name = st && str(st.name, 40);
+        if (!name || typeof st.id !== 'string' || !st.id || stopIds.has(st.id)) continue;
+        stopIds.add(st.id);
+        s.stops.push({ id: st.id, name, placed: st.placed !== false });
+      }
+    }
+    const ensureStop = (name) => {
+      let st = s.stops.find((x) => sameText(x.name, name));
+      if (!st) {
+        st = { id: uid(), name: name.slice(0, 40), placed: true };
+        s.stops.push(st);
+        stopIds.add(st.id);
+      }
+      return st.id;
+    };
 
     const catIds = new Set();
-    s.categories = [];
     for (const c of raw.categories) {
       if (!c || typeof c.id !== 'string' || !c.id || catIds.has(c.id)) continue;
       catIds.add(c.id);
-      s.categories.push({ id: c.id, name: str(c.name, 40) || 'Unnamed', aisle: str(c.aisle, 20) });
+      let stopId = '';
+      if (v1) {
+        const label = aisleLabel(str(c.aisle, 20));
+        if (label) stopId = ensureStop(label);
+        else if (SEED_STOP[c.id]) stopId = ensureStop(SEED_STOP[c.id]);
+      } else if (stopIds.has(c.stopId)) {
+        stopId = c.stopId;
+      }
+      s.categories.push({ id: c.id, name: str(c.name, 40) || 'Unnamed', stopId });
     }
     if (!catIds.has('other')) {
       catIds.add('other');
-      s.categories.push({ id: 'other', name: 'Other', aisle: '' });
+      s.categories.push({ id: 'other', name: 'Other', stopId: '' });
+    }
+
+    if (!v1 && raw.areaMap && typeof raw.areaMap === 'object') {
+      for (const [k, v] of Object.entries(raw.areaMap)) {
+        const key = str(k, 40);
+        if (key && (v === '' || stopIds.has(v))) s.areaMap[key] = v;
+      }
+    }
+    if (!v1 && raw.aliases && typeof raw.aliases === 'object') {
+      for (const [k, v] of Object.entries(raw.aliases)) {
+        const key = str(k, 40).toLowerCase();
+        if (key && stopIds.has(v)) s.aliases[key] = v;
+      }
     }
 
     const itemIds = new Set();
@@ -161,6 +244,8 @@
       if (itemIds.has(id)) id = uid();
       itemIds.add(id);
       const onList = !!it.onList;
+      const stopId = stopIds.has(it.stopId) ? it.stopId : '';
+      const spot = stopId && it.stopSource === 'kroger' ? cleanSpot(it.kroger) : null;
       s.items.push({
         id,
         name,
@@ -175,11 +260,17 @@
         listQty: num(it.listQty) || 1,
         inCart: onList && !!it.inCart,
         auto: onList && !!it.auto,
+        stopId,
+        stopSource: !stopId ? '' : (spot ? 'kroger' : 'manual'),
+        kroger: spot,
+        choices: stopId || !Array.isArray(it.choices) ? [] : it.choices.map(cleanSpot).filter(Boolean).slice(0, 4),
+        looked: parseISO(it.looked) ? it.looked : '',
       });
     }
     return s;
   }
 
+  let loadProblem = false;
   function load() {
     let raw = null;
     try {
@@ -203,7 +294,6 @@
     }
   }
 
-  let loadProblem = false;
   let state = load();
   let tab = 'list';
   let stockFilter = 'all';
@@ -259,11 +349,10 @@
   const defaultLocation = (catId) => SEED_LOC[catId] || 'pantry';
   const catById = (id) => state.categories.find((c) => c.id === id);
   const catName = (id) => (catById(id) || { name: 'Other' }).name;
+  const stopById = (id) => state.stops.find((s) => s.id === id);
+  const stopByName = (name) => state.stops.find((s) => sameText(s.name, name));
   const locName = (id) => (LOCATIONS.find((l) => l.id === id) || LOCATIONS[0]).name;
-  const findByName = (name) => {
-    const n = name.trim().toLowerCase();
-    return state.items.find((i) => i.name.toLowerCase() === n);
-  };
+  const findByName = (name) => state.items.find((i) => sameText(i.name, name));
 
   function newItem(p = {}) {
     const categoryId = p.categoryId || 'other';
@@ -281,6 +370,11 @@
       listQty: 1,
       inCart: false,
       auto: false,
+      stopId: '',
+      stopSource: '',
+      kroger: null,
+      choices: [],
+      looked: '',
     };
   }
 
@@ -325,6 +419,290 @@
       .sort((a, b) => a.expiry.localeCompare(b.expiry) || byName(a, b));
   }
 
+  // ---------- Store areas ----------
+
+  // The area an item is shown under: its own, or else its category's usual one.
+  function effectiveStop(it) {
+    if (it.stopId && stopById(it.stopId)) return it.stopId;
+    const c = catById(it.categoryId);
+    return c && c.stopId && stopById(c.stopId) ? c.stopId : '';
+  }
+
+  // Kroger names areas in fine detail ("PRODUCE TABLE 3", "BAKERY 2"). This gives the
+  // name of the broader area to file one under, or null when the label says nothing
+  // about where the item is ("GROCERY", or a display that gets moved around).
+  function areaStopName(area, number) {
+    const d = String(area || '').trim().toUpperCase();
+    const m = /^AISLE\s+(\d+[A-Z]?)\b/.exec(d);
+    if (m) return 'Aisle ' + m[1];
+    if (/^(PRODUCE|FRUIT|VEGETABLE)/.test(d)) return 'Produce';
+    if (/^BAKERY/.test(d)) return 'Bakery';
+    if (/^DELI\s*\/\s*BAKE/.test(d)) return null;
+    if (/^DELI/.test(d)) return 'Deli';
+    if (/^(MEAT|PACKAGED MEAT)/.test(d)) return 'Meat';
+    if (/^SEAFOOD/.test(d)) return 'Seafood';
+    if (/^DAIRY/.test(d)) return 'Dairy';
+    if (/^CHECKLANE/.test(d)) return 'Checkout';
+    if (/^FRONT/.test(d)) return 'Front of store';
+    if (/^(FUEL|ROLLING)/.test(d)) return null;
+    if (!d || String(number) === '0') return null;
+    return d.replace(/\s+\d+$/, '').toLowerCase().replace(/(^|[\s/-])([a-z])/g, (x, a, b) => a + b.toUpperCase()).slice(0, 40);
+  }
+
+  // Finds where a Kroger area belongs without changing anything: an existing area
+  // ({ id }), one that would have to be created ({ name }), or null for nowhere.
+  function peekStop(area, number) {
+    if (Object.prototype.hasOwnProperty.call(state.areaMap, area)) {
+      const id = state.areaMap[area];
+      if (!id) return null;
+      if (stopById(id)) return { id };
+    }
+    const name = areaStopName(area, number);
+    if (!name) return null;
+    const st = stopByName(name) || stopById(state.aliases[name.toLowerCase()]) || seedStop(name);
+    return st ? { id: st.id } : { name };
+  }
+
+  // When no area is called "Produce" (say), use the area the Produce category points at.
+  function seedStop(name) {
+    const c = state.categories.find((x) => SEED_STOP[x.id] === name && x.stopId && stopById(x.stopId));
+    return c ? stopById(c.stopId) : null;
+  }
+
+  // A new numbered aisle goes next to its neighbours; anything else goes to the end, marked for placing.
+  function insertStop(name, placed) {
+    const st = { id: uid(), name, placed: !!placed };
+    const n = aisleNumber(name);
+    if (n != null) {
+      let below = -1, belowN = -Infinity, above = -1, aboveN = Infinity;
+      state.stops.forEach((x, i) => {
+        const m = aisleNumber(x.name);
+        if (m == null) return;
+        if (m < n && m > belowN) { belowN = m; below = i; }
+        if (m > n && m < aboveN) { aboveN = m; above = i; }
+      });
+      if (below >= 0 || above >= 0) {
+        st.placed = !!placed || state.stops[below >= 0 ? below : above].placed;
+        state.stops.splice(below >= 0 ? below + 1 : above, 0, st);
+        return st;
+      }
+    }
+    state.stops.push(st);
+    return st;
+  }
+
+  // Same as peekStop, but creates the area if needed and remembers the answer.
+  function resolveStop(area, number) {
+    const where = peekStop(area, number);
+    if (!where) {
+      state.areaMap[area] = '';
+      return '';
+    }
+    const id = where.id || insertStop(where.name, false).id;
+    state.areaMap[area] = id;
+    return id;
+  }
+
+  function mergeStops(fromId, toId) {
+    for (const c of state.categories) if (c.stopId === fromId) c.stopId = toId;
+    for (const it of state.items) if (it.stopId === fromId) it.stopId = toId;
+    for (const k of Object.keys(state.areaMap)) if (state.areaMap[k] === fromId) state.areaMap[k] = toId;
+    for (const k of Object.keys(state.aliases)) if (state.aliases[k] === fromId) state.aliases[k] = toId;
+    const from = stopById(fromId);
+    if (from) state.aliases[from.name.toLowerCase()] = toId; // later lookups for the old name land in the combined area
+    state.stops = state.stops.filter((s) => s.id !== fromId);
+  }
+
+  function deleteStop(id) {
+    for (const c of state.categories) if (c.stopId === id) c.stopId = '';
+    for (const it of state.items) {
+      if (it.stopId === id) { it.stopId = ''; it.stopSource = ''; it.kroger = null; }
+    }
+    for (const k of Object.keys(state.areaMap)) if (state.areaMap[k] === id) delete state.areaMap[k];
+    for (const k of Object.keys(state.aliases)) if (state.aliases[k] === id) delete state.aliases[k];
+    state.stops = state.stops.filter((s) => s.id !== id);
+  }
+
+  // ---------- Kroger lookup ----------
+
+  function getRelay() {
+    try {
+      const r = JSON.parse(localStorage.getItem(RELAY_KEY) || '{}') || {};
+      return { url: str(r.url, 200), key: typeof r.key === 'string' ? r.key.slice(0, 200) : '' };
+    } catch (err) {
+      return { url: '', key: '' };
+    }
+  }
+  const lookupReady = () => {
+    const r = getRelay();
+    return !!(r.url && r.key && state.settings.storeId);
+  };
+
+  function relayError(code, message) {
+    const e = new Error(message);
+    e.code = code;
+    return e;
+  }
+
+  async function relay(path, params, override) {
+    const r = override || getRelay();
+    if (!r.url || !r.key) throw relayError('setup', 'The Kroger lookup is not set up yet.');
+    let target;
+    try {
+      target = new URL(r.url.replace(/\/+$/, '') + path);
+    } catch (err) {
+      throw relayError('setup', 'The relay address is not a valid web address.');
+    }
+    for (const [k, v] of Object.entries(params || {})) target.searchParams.set(k, v);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    let res;
+    try {
+      res = await fetch(target, { headers: { 'x-app-key': r.key }, signal: ctrl.signal, cache: 'no-store' });
+    } catch (err) {
+      throw relayError('network', 'Could not reach the relay. Check the address and your connection.');
+    } finally {
+      clearTimeout(timer);
+    }
+    let data = null;
+    try { data = await res.json(); } catch (err) { /* not JSON */ }
+    if (res.status === 401) throw relayError('key', 'The relay did not accept the passcode.');
+    if (!res.ok || !data) throw relayError('server', (data && typeof data.error === 'string' && data.error.slice(0, 160)) || `The relay answered with an error (${res.status}).`);
+    return data;
+  }
+
+  // Sorts Kroger's matches for a name into areas and decides whether one clearly wins.
+  function analyze(products) {
+    const groups = [];
+    let located = 0;
+    for (const p of Array.isArray(products) ? products : []) {
+      let spot = null;
+      let where = null;
+      for (const loc of (p && Array.isArray(p.locations) ? p.locations : [])) {
+        const candidate = cleanSpot({ ...loc, product: p.name, upc: p.upc });
+        const w = candidate && peekStop(candidate.area, candidate.number);
+        if (w) { spot = candidate; where = w; break; }
+      }
+      if (!spot) continue;
+      located++;
+      const key = where.id ? 'id:' + where.id : 'name:' + where.name.toLowerCase();
+      let g = groups.find((x) => x.key === key);
+      if (!g) {
+        spot.label = where.id ? stopById(where.id).name : where.name;
+        g = { key, count: 0, spot };
+        groups.push(g);
+      }
+      g.count++;
+    }
+    groups.sort((a, b) => b.count - a.count); // ties keep Kroger's own order, best match first
+    const clear = groups.length === 1 || (groups.length > 1 && groups[0].count / located >= 0.6);
+    return { groups, located, clear };
+  }
+
+  function applySpot(it, spot) {
+    const stopId = resolveStop(spot.area, spot.number);
+    if (!stopId) return false;
+    it.stopId = stopId;
+    it.stopSource = 'kroger';
+    it.kroger = { ...spot, at: toISO(new Date()), label: '' };
+    it.choices = [];
+    return true;
+  }
+
+  async function fetchMatches(name) {
+    if (!state.settings.storeId) throw relayError('setup', 'Choose your store under Setup first.');
+    const data = await relay('/products', { term: name, loc: state.settings.storeId, limit: '8' });
+    return analyze(data.products);
+  }
+
+  // Looks one item up and files it. Returns 'set', 'choose', 'none' or 'skip'.
+  async function lookupItem(id) {
+    let it = state.items.find((i) => i.id === id);
+    if (!it || it.stopSource === 'manual') return 'skip';
+    const result = await fetchMatches(it.name);
+    it = state.items.find((i) => i.id === id); // the data may have been replaced while waiting
+    if (!it || it.stopSource === 'manual') return 'skip';
+    it.looked = toISO(new Date());
+    let outcome = 'none';
+    if (result.groups.length && result.clear) {
+      outcome = applySpot(it, result.groups[0].spot) ? 'set' : 'none';
+    } else if (result.groups.length) {
+      it.choices = result.groups.slice(0, 4).map((g) => g.spot);
+      outcome = 'choose';
+    }
+    save();
+    render();
+    return outcome;
+  }
+
+  // Lookups run one at a time, in the background, so adding items is never held up.
+  let chain = Promise.resolve();
+  let lookupWarned = false;
+  function queueLookup(id) {
+    if (!lookupReady()) return;
+    chain = chain.then(async () => {
+      try {
+        const outcome = await lookupItem(id);
+        const it = state.items.find((i) => i.id === id);
+        const undoShowing = !$('#toast').hidden && !!$('#toast .toast-undo');
+        if (outcome === 'set' && it && !undoShowing) toast(`${it.name}: ${stopById(it.stopId).name}`);
+      } catch (err) {
+        if (!lookupWarned) {
+          lookupWarned = true;
+          toast('Aisle lookup failed. ' + err.message);
+        }
+      }
+    });
+  }
+
+  let bulkRunning = false;
+  function lookupAll() {
+    if (bulkRunning) return;
+    if (!lookupReady()) { setProgress('Set up the relay and choose your store first.'); return; }
+    const ids = state.items.filter((i) => !i.stopId && !i.choices.length && !i.looked).map((i) => i.id);
+    if (!ids.length) { setProgress('Every item has already been checked.'); return; }
+    bulkRunning = true;
+    $('#lookup-all').disabled = true;
+    chain = chain.then(async () => {
+      const tally = { set: 0, choose: 0, none: 0, skip: 0 };
+      let problem = '';
+      for (let i = 0; i < ids.length; i++) {
+        setProgress(`Looking up ${i + 1} of ${ids.length}...`);
+        try {
+          tally[await lookupItem(ids[i])]++;
+        } catch (err) {
+          problem = err.message;
+          break;
+        }
+      }
+      bulkRunning = false;
+      $('#lookup-all').disabled = false;
+      const parts = [`${tally.set} filed`, `${tally.choose} need you to choose`, `${tally.none} not found`];
+      setProgress((problem ? 'Stopped early. ' + problem + ' ' : 'Done. ') + parts.join(', ') + '.');
+    });
+  }
+  // Aisles differ from store to store, so a change of store drops everything Kroger filed.
+  function forgetLookups() {
+    for (const it of state.items) {
+      if (it.stopSource === 'kroger') { it.stopId = ''; it.stopSource = ''; it.kroger = null; }
+      it.choices = [];
+      it.looked = '';
+    }
+    state.areaMap = {};
+  }
+  function setProgress(text) {
+    const p = $('#lookup-progress');
+    p.textContent = text;
+    p.hidden = !text;
+  }
+
+  function spotText(k) {
+    const bits = [k.area];
+    if (k.side) bits.push(k.side === 'L' ? 'left side' : 'right side');
+    if (k.bay) bits.push('bay ' + k.bay);
+    return bits.join(', ');
+  }
+
   // ---------- Drawing ----------
 
   function render() {
@@ -353,15 +731,8 @@
   const emptyState = (title, text) => el('div', { class: 'empty' }, el('strong', { text: title }), text);
   function groupHeader(title, opts = {}) {
     return el('h2', { class: 'group' },
-      opts.aisle ? el('span', { class: 'pill', text: opts.aisle }) : null,
-      el('span', { text: title }),
+      opts.pill ? el('span', { class: 'pill', text: title }) : el('span', { text: title }),
       opts.count != null ? el('span', { class: 'count', text: String(opts.count) }) : null);
-  }
-
-  function aisleLabel(c) {
-    const a = c.aisle.trim();
-    if (!a) return '';
-    return /^\d+[a-z]?$/i.test(a) ? 'Aisle ' + a.toUpperCase() : a;
   }
 
   function stepper(o) {
@@ -373,6 +744,10 @@
 
   // ----- Grocery list -----
 
+  // Within an area, items Kroger gave a bay for come in bay order, then the rest by name.
+  const bayOf = (it) => (it.stopSource === 'kroger' && it.kroger && it.kroger.bay ? it.kroger.bay : 9999);
+  const byShelfOrder = (a, b) => (bayOf(a) - bayOf(b)) || byName(a, b);
+
   function renderList() {
     const body = $('#list-body');
     body.replaceChildren();
@@ -383,21 +758,31 @@
     if (!onList.length) {
       body.append(emptyState('Your list is empty', 'Add items above. Inventory items with a low-stock level add themselves when they run low.'));
     }
-    for (const c of state.categories) {
-      const rows = todo.filter((i) => i.categoryId === c.id).sort(byName);
-      if (rows.length) body.append(groupHeader(c.name, { aisle: aisleLabel(c) }), card(rows.map(listRow)));
+    const placedIds = new Set();
+    for (const s of state.stops) {
+      const rows = todo.filter((i) => effectiveStop(i) === s.id).sort(byShelfOrder);
+      rows.forEach((i) => placedIds.add(i.id));
+      if (rows.length) body.append(groupHeader(s.name, { pill: true }), card(rows.map(listRow)));
     }
+    const loose = todo.filter((i) => !placedIds.has(i.id)).sort(byName);
+    if (loose.length) body.append(groupHeader('No area yet'), card(loose.map(listRow)));
     if (cart.length) body.append(groupHeader('In cart', { count: cart.length }), card(cart.map(listRow)));
 
     const done = $('#done-shopping');
     done.hidden = !cart.length;
     done.textContent = `Done shopping (${cart.length})`;
-    $('#layout-tip').hidden = !todo.length || state.categories.some((c) => c.aisle.trim());
+    const tip = $('#layout-tip');
+    const unplaced = state.stops.filter((s) => !s.placed).length;
+    tip.hidden = !unplaced;
+    tip.textContent = unplaced
+      ? `${plural(unplaced, 'new store area')} went to the end of your layout. Put ${unplaced === 1 ? 'it' : 'them'} in walking order under Setup.`
+      : '';
     renderSuggestions();
   }
 
   function listRow(it) {
     const single = it.listQty <= 1;
+    const noArea = !it.inCart && !effectiveStop(it);
     return el('div', { class: 'row' + (it.inCart ? ' in-cart' : '') },
       el('label', { class: 'check' },
         el('input', {
@@ -406,9 +791,15 @@
           'aria-label': (it.inCart ? 'Take out of cart: ' : 'Put in cart: ') + it.name,
           onchange: () => commit(() => { it.inCart = !it.inCart; }),
         })),
-      el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
-        el('span', { class: 'row-name', text: it.name }),
-        isLow(it) ? el('span', { class: 'row-sub' }, tag('Low stock', 'warn')) : null),
+      el('div', { class: 'row-body' },
+        el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
+          el('span', { class: 'row-name', text: it.name }),
+          isLow(it) || noArea ? el('span', { class: 'row-sub' },
+            noArea ? el('span', { text: catName(it.categoryId) }) : null,
+            isLow(it) ? tag('Low stock', 'warn') : null) : null),
+        it.choices.length && !it.inCart
+          ? el('button', { class: 'tag-btn', type: 'button', text: 'Choose aisle', onclick: () => chooseFor(it.id) })
+          : null),
       stepper({
         value: it.listQty,
         unit: it.unit,
@@ -441,7 +832,7 @@
     const name = str(raw, 80);
     if (!name) return;
     $('#add-name').value = '';
-    const it = findByName(name);
+    let it = findByName(name);
     if (it && it.onList) {
       renderSuggestions();
       toast(`${it.name} is already on your list`);
@@ -454,9 +845,11 @@
         it.auto = false;
         it.listQty = isLow(it) ? needQty(it) : 1;
       } else {
-        state.items.push(newItem({ name, categoryId: suggestCategory(name), onList: true }));
+        it = newItem({ name, categoryId: suggestCategory(name), onList: true });
+        state.items.push(it);
       }
     });
+    if (!it.stopId && !it.choices.length && !it.looked) queueLookup(it.id);
   }
 
   function doneShopping() {
@@ -583,28 +976,53 @@
 
   // ----- Setup -----
 
+  function stopOptions(noneLabel) {
+    return [['', noneLabel]].concat(state.stops.map((s) => [s.id, s.name]));
+  }
+
   function renderSetup() {
+    // Kroger lookup
+    const r = getRelay();
+    const ready = lookupReady();
+    $('#kroger-state').textContent = ready ? 'On' : 'Not set up';
+    $('#kroger-state').className = 'tag ' + (ready ? 'info' : 'warn');
+    const active = document.activeElement;
+    if (active !== $('#relay-url')) $('#relay-url').value = r.url;
+    if (active !== $('#relay-key')) $('#relay-key').value = r.key;
+    $('#store-current').textContent = state.settings.storeId
+      ? `Your store: ${state.settings.storeName || state.settings.storeId}.`
+      : 'No store chosen yet. Enter your zip code to find it.';
+    if (!relayNote) {
+      $('#relay-status').textContent = !r.url || !r.key
+        ? 'Not set up. Enter the relay address and passcode from your Cloudflare setup.'
+        : (state.settings.storeId ? 'Set up. New items are looked up as you add them.' : 'Relay details saved. Choose your store to finish.');
+    }
+
+    // Store layout
     const list = $('#layout-list');
     list.replaceChildren();
-    const last = state.categories.length - 1;
-    state.categories.forEach((c, i) => {
-      list.append(el('div', { class: 'layout-row', dataset: { id: c.id } },
-        el('button', { class: 'drag-handle', type: 'button', 'aria-label': 'Drag to reorder ' + c.name, onpointerdown: startDrag }, icon(ICON_GRIP)),
-        el('button', { class: 'layout-name', type: 'button', text: c.name, onclick: () => openCategory(c.id) }),
-        el('input', {
-          class: 'aisle-input',
-          type: 'text',
-          value: c.aisle,
-          placeholder: 'Aisle',
-          maxlength: 20,
-          autocomplete: 'off',
-          autocapitalize: 'sentences',
-          'aria-label': 'Aisle or area for ' + c.name,
-          oninput: (e) => { c.aisle = e.target.value.slice(0, 20); save(); },
-        }),
-        el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Move up: ' + c.name, disabled: i === 0, onclick: () => moveCategory(c.id, -1) }, icon(ICON_UP)),
-        el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Move down: ' + c.name, disabled: i === last, onclick: () => moveCategory(c.id, 1) }, icon(ICON_DOWN))));
+    const last = state.stops.length - 1;
+    state.stops.forEach((s, i) => {
+      list.append(el('div', { class: 'layout-row', dataset: { id: s.id } },
+        el('button', { class: 'drag-handle', type: 'button', 'aria-label': 'Drag to reorder ' + s.name, onpointerdown: startDrag }, icon(ICON_GRIP)),
+        el('button', { class: 'layout-name', type: 'button', onclick: () => openStop(s.id) },
+          el('span', { text: s.name }), s.placed ? null : tag('New', 'info')),
+        el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Move up: ' + s.name, disabled: i === 0, onclick: () => moveStop(s.id, -1) }, icon(ICON_UP)),
+        el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Move down: ' + s.name, disabled: i === last, onclick: () => moveStop(s.id, 1) }, icon(ICON_DOWN))));
     });
+    if (!state.stops.length) list.append(el('p', { class: 'hint pad', text: 'No areas yet. Add your store\u2019s aisles and departments below.' }));
+
+    // Categories
+    const cats = $('#category-list');
+    cats.replaceChildren();
+    for (const c of state.categories) {
+      const select = el('select', { 'aria-label': 'Usual area for ' + c.name, onchange: (e) => commit(() => { c.stopId = stopById(e.target.value) ? e.target.value : ''; }) });
+      fillSelect(select, stopOptions('No usual area'), c.stopId && stopById(c.stopId) ? c.stopId : '');
+      cats.append(el('div', { class: 'cat-row', dataset: { id: c.id } },
+        el('button', { class: 'layout-name', type: 'button', text: c.name, onclick: () => openCategory(c.id) }),
+        select));
+    }
+
     $('#expiring-days').value = state.settings.expiringDays;
     $('#last-export').textContent = state.settings.lastExport
       ? 'Last backup saved ' + new Date(state.settings.lastExport).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) + '.'
@@ -612,12 +1030,13 @@
     $('#app-version').textContent = `Version ${APP_VERSION}. ${plural(state.items.length, 'item')} stored on this device.`;
   }
 
-  function moveCategory(id, dir) {
-    const i = state.categories.findIndex((c) => c.id === id);
+  function moveStop(id, dir) {
+    const i = state.stops.findIndex((s) => s.id === id);
     const j = i + dir;
-    if (i < 0 || j < 0 || j >= state.categories.length) return;
-    const moved = state.categories.splice(i, 1)[0];
-    state.categories.splice(j, 0, moved);
+    if (i < 0 || j < 0 || j >= state.stops.length) return;
+    const moved = state.stops.splice(i, 1)[0];
+    moved.placed = true;
+    state.stops.splice(j, 0, moved);
     save();
     renderSetup();
   }
@@ -666,10 +1085,12 @@
       handle.removeEventListener('pointerup', end);
       handle.removeEventListener('pointercancel', end);
       if (ev.type === 'pointerup' && d.target) {
-        const ids = state.categories.map((c) => c.id).filter((id) => id !== row.dataset.id);
+        const ids = state.stops.map((s) => s.id).filter((id) => id !== row.dataset.id);
         const at = ids.indexOf(d.target.dataset.id) + (d.after ? 1 : 0);
         ids.splice(at, 0, row.dataset.id);
-        state.categories.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+        state.stops.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+        const moved = stopById(row.dataset.id);
+        if (moved) moved.placed = true;
         save();
       }
       renderSetup();
@@ -678,6 +1099,76 @@
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
     d.raf = requestAnimationFrame(tick);
+  }
+
+  // ----- Relay and store -----
+
+  let relayNote = false; // true while a test result is on screen, so a redraw does not wipe it
+  function setRelayStatus(text) {
+    relayNote = !!text;
+    if (text) $('#relay-status').textContent = text;
+    else renderSetup();
+  }
+
+  async function saveRelay() {
+    const url = $('#relay-url').value.trim().replace(/\/+$/, '');
+    const key = $('#relay-key').value;
+    if (!url && !key) {
+      localStorage.removeItem(RELAY_KEY);
+      setRelayStatus('');
+      return;
+    }
+    if (!/^https:\/\/\S+$/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\S*$/i.test(url)) {
+      setRelayStatus('The relay address should start with https://');
+      return;
+    }
+    if (!key) { setRelayStatus('Enter the passcode you set on the relay.'); return; }
+    if (!/^[\x21-\x7e]+$/.test(key)) { setRelayStatus('The passcode can only use letters, numbers and symbols, with no spaces.'); return; }
+    const btn = $('#relay-save');
+    btn.disabled = true;
+    setRelayStatus('Testing...');
+    try {
+      await relay('/ping', {}, { url, key });
+      try { localStorage.setItem(RELAY_KEY, JSON.stringify({ url, key })); } catch (err) { /* reported below by lookups */ }
+      lookupWarned = false;
+      setRelayStatus(state.settings.storeId ? 'Connected. The relay and the Kroger keys both work.' : 'Connected. Now choose your store below.');
+    } catch (err) {
+      setRelayStatus('Not saved. ' + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function findStores() {
+    const zip = $('#store-zip').value.trim();
+    const box = $('#store-results');
+    box.replaceChildren();
+    if (!/^\d{5}$/.test(zip)) { box.append(el('p', { class: 'error', text: 'Enter a 5-digit zip code.' })); return; }
+    const btn = $('#store-find');
+    btn.disabled = true;
+    try {
+      const data = await relay('/stores', { zip });
+      const found = (Array.isArray(data.stores) ? data.stores : []).filter((s) => s && /^[0-9A-Za-z]{8}$/.test(s.id));
+      if (!found.length) box.append(el('p', { class: 'hint', text: 'No stores found near that zip code.' }));
+      for (const s of found) {
+        const label = [str(s.name, 60), str(s.address, 100)].filter(Boolean).join(', ');
+        box.append(el('button', { class: 'btn option', type: 'button', onclick: () => {
+          box.replaceChildren();
+          $('#store-zip').value = '';
+          relayNote = false;
+          const changed = !!state.settings.storeId && state.settings.storeId !== s.id;
+          commit(() => {
+            state.settings.storeId = s.id;
+            state.settings.storeName = label.slice(0, 80);
+            if (changed) forgetLookups();
+          }, { undo: changed, message: changed ? 'Store changed. Aisles from the old store were cleared.' : 'Store saved' });
+        } }, el('span', { text: str(s.name, 60) || s.id }), el('small', { text: str(s.address, 100) })));
+      }
+    } catch (err) {
+      box.append(el('p', { class: 'error', text: err.message }));
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   // ---------- Dialogs ----------
@@ -707,16 +1198,60 @@
     });
   }
 
+  // Offers the areas Kroger suggested. Resolves with the chosen one, 'none', or null if closed.
+  function pickDialog(name, spots) {
+    return new Promise((resolve) => {
+      const d = $('#pick-dialog');
+      let answer = null;
+      $('#pick-title').textContent = `Where is ${name}?`;
+      $('#pick-hint').textContent = spots.length > 1
+        ? 'Kroger lists products with this name in more than one place. Pick the one you mean.'
+        : 'This is where Kroger lists it. Tap it to file the item there.';
+      $('#pick-list').replaceChildren(...spots.map((spot) => el('button', { class: 'btn option', type: 'button', onclick: () => { answer = spot; d.close(); } },
+        el('span', { text: spot.label || spot.area }),
+        el('small', { text: spot.product ? 'Like ' + spot.product : spotText(spot) }))));
+      $('#pick-none').onclick = () => { answer = 'none'; d.close(); };
+      $('#pick-cancel').onclick = () => d.close();
+      d.addEventListener('close', () => resolve(answer), { once: true });
+      d.showModal();
+    });
+  }
+
+  async function chooseFor(id) {
+    const it = state.items.find((i) => i.id === id);
+    if (!it || !it.choices.length) return;
+    const answer = await pickDialog(it.name, it.choices);
+    const now = state.items.find((i) => i.id === id);
+    if (!now || !answer) return;
+    if (answer === 'none') commit(() => { now.choices = []; });
+    else commit(() => { if (!applySpot(now, answer)) now.choices = []; });
+  }
+
   // ----- Item -----
 
   let editing = null;
 
+  function krogerNote(k) {
+    const p = $('#f-kroger');
+    p.hidden = !k;
+    p.textContent = k ? `Kroger has it at ${spotText(k)}${k.product ? ` (matched \u201c${k.product}\u201d)` : ''}.` : '';
+  }
+
+  function fillItemStops(value) {
+    const c = catById($('#f-category').value);
+    const usual = c && c.stopId && stopById(c.stopId) ? stopById(c.stopId).name : 'none set';
+    fillSelect($('#f-stop'), stopOptions(`By category (${usual})`), value && stopById(value) ? value : '');
+  }
+
   function openItem(id, preset) {
     const it = id ? state.items.find((i) => i.id === id) : null;
     const base = it || newItem(preset || {});
+    const stopId = base.stopId && stopById(base.stopId) ? base.stopId : '';
     editing = {
       id: it ? it.id : null,
       initialOnList: base.onList,
+      initialStop: stopId,
+      spot: null,
       catTouched: !!it,
       locTouched: !!it || !!(preset && preset.location),
     };
@@ -724,6 +1259,9 @@
     $('#f-name').value = base.name;
     fillSelect($('#f-category'), state.categories.map((c) => [c.id, c.name]), base.categoryId);
     fillSelect($('#f-location'), LOCATIONS.map((l) => [l.id, l.name]), base.location);
+    fillItemStops(stopId);
+    krogerNote(stopId && base.stopSource === 'kroger' ? base.kroger : null);
+    $('#f-lookup').hidden = !lookupReady();
     $('#f-onlist').checked = base.onList;
     $('#f-tracked').checked = base.tracked;
     $('#f-qty').value = fmtQty(base.qty);
@@ -737,6 +1275,32 @@
     if (!it) $('#f-name').focus();
   }
 
+  async function lookupInDialog() {
+    const name = str($('#f-name').value, 80);
+    if (name.length < 3) return showError('#f-error', 'Enter at least 3 letters to look up.');
+    showError('#f-error', '');
+    const btn = $('#f-lookup');
+    btn.disabled = true;
+    btn.textContent = 'Looking up...';
+    try {
+      const result = await fetchMatches(name);
+      if (!result.groups.length) { showError('#f-error', 'Kroger has no location for that name.'); return; }
+      const answer = await pickDialog(name, result.groups.slice(0, 4).map((g) => g.spot));
+      if (!answer || answer === 'none') return;
+      const stopId = resolveStop(answer.area, answer.number);
+      save();
+      if (!stopId) return;
+      editing.spot = answer;
+      fillItemStops(stopId);
+      krogerNote(answer);
+    } catch (err) {
+      showError('#f-error', err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Look up aisle';
+    }
+  }
+
   function saveItem(e) {
     e.preventDefault();
     const name = str($('#f-name').value, 80);
@@ -745,15 +1309,22 @@
     if (clash && clash.id !== editing.id) return showError('#f-error', 'You already have an item with this name.');
 
     const wantList = $('#f-onlist').checked;
+    const wantStop = stopById($('#f-stop').value) ? $('#f-stop').value : '';
+    const isNew = !editing.id;
+    const stopTouched = wantStop !== editing.initialStop || !!editing.spot;
+    let renamed = false;
     let lowAdded = false;
+    let savedId = editing.id;
     commit(() => {
       let it = editing.id ? state.items.find((i) => i.id === editing.id) : null;
       if (!it) {
         it = newItem();
         state.items.push(it);
+        savedId = it.id;
       }
       const wasOnList = it.onList;
       const cat = $('#f-category').value;
+      renamed = !isNew && it.name.toLowerCase() !== name.toLowerCase();
       it.name = name;
       it.categoryId = catById(cat) ? cat : 'other';
       it.tracked = $('#f-tracked').checked;
@@ -763,6 +1334,17 @@
       setQty(it, it.tracked ? $('#f-qty').value : it.qty);
       const date = $('#f-expiry').value;
       it.expiry = it.tracked && parseISO(date) ? date : '';
+
+      // Store area: only touched when it was changed here or looked up here.
+      if (stopTouched) {
+        const spot = editing.spot;
+        const fromKroger = spot && wantStop && resolveStop(spot.area, spot.number) === wantStop;
+        it.stopId = wantStop;
+        it.stopSource = !wantStop ? '' : (fromKroger ? 'kroger' : 'manual');
+        it.kroger = fromKroger ? { ...spot, at: toISO(new Date()), label: '' } : null;
+        it.choices = [];
+      }
+
       // Only act on the list switch if the person changed it; otherwise the low-stock rule decides.
       if (wantList !== editing.initialOnList) {
         if (wantList) {
@@ -776,6 +1358,7 @@
     });
     $('#item-dialog').close();
     if (lowAdded) toast(`${name} is low, so it was added to your list`);
+    if ((isNew || renamed) && !stopTouched) queueLookup(savedId);
   }
 
   async function deleteItem() {
@@ -792,7 +1375,7 @@
   let putAway = null;
 
   function openPutAway(items, onClose) {
-    putAway = { ids: items.map((i) => i.id), onClose };
+    putAway = { onClose };
     $('#putaway-list').replaceChildren(...items.map((it) => el('label', { class: 'putaway-row' },
       el('span', { text: it.name }),
       el('input', { type: 'date', value: it.expiry, dataset: { id: it.id }, 'aria-label': 'Use-by date for ' + it.name }))));
@@ -835,12 +1418,12 @@
     e.preventDefault();
     const name = str($('#c-name').value, 40);
     if (!name) return showError('#c-error', 'Enter a name.');
-    const clash = state.categories.find((c) => c.name.toLowerCase() === name.toLowerCase());
+    const clash = state.categories.find((c) => sameText(c.name, name));
     if (clash && clash.id !== editingCat) return showError('#c-error', 'You already have a category with this name.');
     commit(() => {
       const c = editingCat ? catById(editingCat) : null;
       if (c) c.name = name;
-      else state.categories.push({ id: uid(), name, aisle: '' });
+      else state.categories.push({ id: uid(), name, stopId: '' });
     });
     $('#category-dialog').close();
   }
@@ -857,6 +1440,76 @@
       for (const it of state.items) if (it.categoryId === c.id) it.categoryId = 'other';
       state.categories = state.categories.filter((x) => x.id !== c.id);
     }, { undo: true, message: `Deleted ${c.name}` });
+  }
+
+  // ----- Store area -----
+
+  let editingStop = null;
+
+  function openStop(id) {
+    const s = id ? stopById(id) : null;
+    editingStop = s ? s.id : null;
+    $('#stop-title').textContent = s ? 'Edit area' : 'New area';
+    $('#s-name').value = s ? s.name : '';
+    const feeds = s ? Object.keys(state.areaMap).filter((k) => state.areaMap[k] === s.id).sort() : [];
+    $('#s-areas').hidden = !feeds.length;
+    $('#s-areas').textContent = feeds.length ? 'Kroger areas filed here: ' + feeds.join(', ') + '.' : '';
+    $('#s-merge-field').hidden = !s || state.stops.length < 2;
+    fillSelect($('#s-merge'), [['', 'Keep it separate']].concat(state.stops.filter((x) => !s || x.id !== s.id).map((x) => [x.id, x.name])), '');
+    $('#s-delete').hidden = !s;
+    showError('#s-error', '');
+    $('#stop-dialog').showModal();
+    if (!s) $('#s-name').focus();
+  }
+
+  async function saveStop(e) {
+    e.preventDefault();
+    const name = str($('#s-name').value, 40);
+    if (!name) return showError('#s-error', 'Enter a name.');
+    const clash = stopByName(name);
+    if (clash && clash.id !== editingStop) return showError('#s-error', 'You already have an area with this name.');
+    const s = editingStop ? stopById(editingStop) : null;
+    const into = s ? stopById($('#s-merge').value) : null;
+    if (s && into) {
+      const ok = await confirmDialog(`Combine ${s.name} into ${into.name}?`, `Everything filed under ${s.name} moves to ${into.name}, and ${s.name} is removed.`, 'Combine', false);
+      if (!ok) return;
+      $('#stop-dialog').close();
+      commit(() => mergeStops(s.id, into.id), { undo: true, message: `Combined into ${into.name}` });
+      return;
+    }
+    commit(() => {
+      if (s) { s.name = name; s.placed = true; }
+      else insertStop(name, true).placed = true;
+    });
+    $('#stop-dialog').close();
+  }
+
+  async function removeStop() {
+    const s = stopById(editingStop);
+    if (!s) return;
+    const used = state.items.filter((i) => i.stopId === s.id).length + state.categories.filter((c) => c.stopId === s.id).length;
+    const ok = await confirmDialog(`Delete ${s.name}?`,
+      used ? 'Items and categories that point here will have no area until you set one.' : 'Nothing is filed under this area.', 'Delete', true);
+    if (!ok) return;
+    $('#stop-dialog').close();
+    commit(() => deleteStop(s.id), { undo: true, message: `Deleted ${s.name}` });
+  }
+
+  function addAisles(e) {
+    e.preventDefault();
+    const from = clampInt($('#a-from').value, 1, 99, NaN);
+    const to = clampInt($('#a-to').value, 1, 99, NaN);
+    if (!(from <= to)) return showError('#a-error', 'Enter the first and last aisle numbers, such as 1 and 25.');
+    let added = 0;
+    commit(() => {
+      for (let n = from; n <= to; n++) {
+        if (stopByName('Aisle ' + n)) continue;
+        insertStop('Aisle ' + n, true).placed = true;
+        added++;
+      }
+    });
+    $('#aisles-dialog').close();
+    toast(added ? `${plural(added, 'aisle')} added` : 'Those aisles are already in your layout');
   }
 
   // ---------- Backup ----------
@@ -917,10 +1570,12 @@
   }
 
   async function eraseAll() {
-    const ok = await confirmDialog('Erase everything?', 'This removes all items, categories and aisles from this device.', 'Erase', true);
+    const ok = await confirmDialog('Erase everything?', 'This removes all items, categories and store areas from this device. The Kroger lookup settings are kept.', 'Erase', true);
     if (!ok) return;
     const snap = snapshot();
+    const keep = { storeId: state.settings.storeId, storeName: state.settings.storeName };
     state = defaultState();
+    Object.assign(state.settings, keep);
     save();
     render();
     toast('Everything erased', snap);
@@ -948,6 +1603,7 @@
 
   $$('.tabbar button').forEach((b) => b.addEventListener('click', () => {
     tab = b.dataset.tab;
+    relayNote = false;
     window.scrollTo(0, 0);
     render();
   }));
@@ -963,19 +1619,27 @@
   $('#item-form').addEventListener('submit', saveItem);
   $('#f-cancel').addEventListener('click', () => $('#item-dialog').close());
   $('#f-delete').addEventListener('click', deleteItem);
+  $('#f-lookup').addEventListener('click', lookupInDialog);
   $('#f-expiry-clear').addEventListener('click', () => { $('#f-expiry').value = ''; });
   $('#f-tracked').addEventListener('change', (e) => { $('#f-stock-fields').hidden = !e.target.checked; });
   $('#f-name').addEventListener('input', () => {
     if (!editing || editing.catTouched) return;
     const cat = suggestCategory($('#f-name').value);
     $('#f-category').value = cat;
+    fillItemStops($('#f-stop').value);
     if (!editing.locTouched) $('#f-location').value = defaultLocation(cat);
   });
   $('#f-category').addEventListener('change', () => {
     editing.catTouched = true;
+    fillItemStops($('#f-stop').value);
     if (!editing.locTouched) $('#f-location').value = defaultLocation($('#f-category').value);
   });
   $('#f-location').addEventListener('change', () => { editing.locTouched = true; });
+  $('#f-stop').addEventListener('change', () => {
+    // A hand-picked area replaces what Kroger said, so its note no longer applies.
+    const spot = editing.spot;
+    if (!spot || resolveStop(spot.area, spot.number) !== $('#f-stop').value) { editing.spot = null; krogerNote(null); }
+  });
 
   $('#putaway-form').addEventListener('submit', savePutAway);
   $('#p-skip').addEventListener('click', () => $('#putaway-dialog').close());
@@ -984,6 +1648,24 @@
   $('#category-form').addEventListener('submit', saveCategory);
   $('#c-cancel').addEventListener('click', () => $('#category-dialog').close());
   $('#c-delete').addEventListener('click', deleteCategory);
+
+  $('#stop-add').addEventListener('click', () => openStop(null));
+  $('#stop-form').addEventListener('submit', saveStop);
+  $('#s-cancel').addEventListener('click', () => $('#stop-dialog').close());
+  $('#s-delete').addEventListener('click', removeStop);
+  $('#aisles-add').addEventListener('click', () => {
+    $('#a-from').value = '1';
+    $('#a-to').value = '';
+    showError('#a-error', '');
+    $('#aisles-dialog').showModal();
+    $('#a-to').focus();
+  });
+  $('#aisles-form').addEventListener('submit', addAisles);
+  $('#a-cancel').addEventListener('click', () => $('#aisles-dialog').close());
+
+  $('#relay-form').addEventListener('submit', (e) => { e.preventDefault(); saveRelay(); });
+  $('#store-form').addEventListener('submit', (e) => { e.preventDefault(); findStores(); });
+  $('#lookup-all').addEventListener('click', lookupAll);
 
   $('#expiring-days').addEventListener('change', (e) => {
     commit(() => { state.settings.expiringDays = clampInt(e.target.value, 1, 60, 7); });
@@ -999,11 +1681,13 @@
     if (e.key === STORAGE_KEY) { state = load(); render(); }
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !document.querySelector('dialog[open]') && !(document.activeElement && document.activeElement.matches('input'))) render();
+    if (!document.hidden && !document.querySelector('dialog[open]') && !(document.activeElement && document.activeElement.matches('input, select'))) render();
   });
 
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
+  if (!loadProblem) save(); // writes converted data straight away when an older version's data was loaded
+  $('#kroger-section').open = !lookupReady();
   render();
   if (loadProblem) toast('Saved data could not be read, so the app started empty. Restore a backup under Setup.');
 })();
