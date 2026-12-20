@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kitchen</title>
+<meta name="description" content="Grocery list and kitchen inventory">
+<meta name="theme-color" content="#f3f5f2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1412" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Kitchen">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="stylesheet" href="app.css?v=1.0.0">
+</head>
+<body>
+
+<header class="topbar"><h1 id="view-title">Grocery list</h1></header>
+
+<main>
+  <!-- Grocery list -->
+  <section id="view-list" class="view">
+    <form id="add-form" class="add-form" autocomplete="off">
+      <input id="add-name" type="text" placeholder="Add an item" aria-label="Item to add to the list" maxlength="80" enterkeyhint="done" autocapitalize="sentences">
+      <button class="btn primary" type="submit">Add</button>
+    </form>
+    <div id="add-suggest" class="chips"></div>
+    <p id="layout-tip" class="hint" hidden>Tip: enter your store's aisles under Setup so this list sorts in walking order.</p>
+    <div id="list-body"></div>
+    <button id="done-shopping" class="btn primary fab" type="button" hidden></button>
+  </section>
+
+  <!-- Inventory -->
+  <section id="view-stock" class="view" hidden>
+    <div id="stock-filter" class="segmented" role="group" aria-label="Storage location">
+      <button type="button" data-loc="all" aria-pressed="true">All</button>
+      <button type="button" data-loc="pantry" aria-pressed="false">Pantry</button>
+      <button type="button" data-loc="fridge" aria-pressed="false">Fridge</button>
+      <button type="button" data-loc="freezer" aria-pressed="false">Freezer</button>
+    </div>
+    <div class="toolbar">
+      <input id="stock-search" type="search" placeholder="Search inventory" aria-label="Search inventory" autocomplete="off">
+      <button id="stock-add" class="btn primary" type="button">New item</button>
+    </div>
+    <div id="stock-body"></div>
+  </section>
+
+  <!-- Expiring soon -->
+  <section id="view-expiring" class="view" hidden>
+    <div id="expiring-body"></div>
+  </section>
+
+  <!-- Setup -->
+  <section id="view-setup" class="view" hidden>
+    <h2 class="group">Store layout</h2>
+    <p class="hint">Put the categories in the order you walk the store and enter each one's aisle. Drag the handle or use the arrows to reorder. Tap a name to rename it.</p>
+    <div id="layout-list" class="card"></div>
+    <button id="category-add" class="btn" type="button">Add category</button>
+
+    <h2 class="group">Expiring soon</h2>
+    <div class="card pad">
+      <label class="inline-field">Show items that expire within
+        <input id="expiring-days" type="number" min="1" max="60" step="1" inputmode="numeric" aria-label="Days">
+        days
+      </label>
+    </div>
+
+    <h2 class="group">Backup</h2>
+    <p class="hint">Everything is stored only on this device. Removing the app from your Home Screen or clearing website data erases it, so save a backup now and then.</p>
+    <div class="button-row">
+      <button id="export-btn" class="btn" type="button">Save a backup</button>
+      <button id="import-btn" class="btn" type="button">Restore a backup</button>
+      <input id="import-file" type="file" accept=".json,.txt,application/json,text/plain" hidden>
+    </div>
+    <p id="last-export" class="hint"></p>
+
+    <h2 class="group">App</h2>
+    <p class="hint">Reload after new app files have been uploaded to pick up the new version. Your data is kept.</p>
+    <div class="button-row">
+      <button id="reload-btn" class="btn" type="button">Reload app</button>
+      <button id="erase-btn" class="btn danger" type="button">Erase everything</button>
+    </div>
+    <p id="app-version" class="hint"></p>
+  </section>
+</main>
+
+<nav class="tabbar" aria-label="Sections">
+  <button type="button" data-tab="list" aria-current="page">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg>
+    <span>List</span><b id="badge-list" class="badge" hidden></b>
+  </button>
+  <button type="button" data-tab="stock">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/></svg>
+    <span>Inventory</span>
+  </button>
+  <button type="button" data-tab="expiring">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+    <span>Expiring</span><b id="badge-expiring" class="badge" hidden></b>
+  </button>
+  <button type="button" data-tab="setup">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/></svg>
+    <span>Setup</span>
+  </button>
+</nav>
+
+<!-- Add or edit an item -->
+<dialog id="item-dialog" aria-labelledby="item-title">
+  <form id="item-form" novalidate>
+    <h2 id="item-title">Edit item</h2>
+    <label class="field">Name
+      <input id="f-name" type="text" maxlength="80" autocomplete="off" autocapitalize="sentences">
+    </label>
+    <p id="f-error" class="error" role="alert" hidden></p>
+    <label class="field">Category
+      <select id="f-category"></select>
+    </label>
+    <label class="switch-row"><span>On the grocery list</span><input id="f-onlist" type="checkbox"></label>
+    <label class="switch-row"><span>Keep in inventory</span><input id="f-tracked" type="checkbox"></label>
+    <div id="f-stock-fields" class="stack">
+      <label class="field">Stored in
+        <select id="f-location"></select>
+      </label>
+      <div class="field-row">
+        <label class="field">Quantity on hand
+          <input id="f-qty" type="number" min="0" step="any" inputmode="decimal">
+        </label>
+        <label class="field">Unit (optional)
+          <input id="f-unit" type="text" maxlength="16" placeholder="cans, lb" autocomplete="off" autocapitalize="none">
+        </label>
+      </div>
+      <label class="field">Add to the list when fewer than
+        <input id="f-min" type="number" min="0" step="any" inputmode="decimal" placeholder="Leave blank for never">
+      </label>
+      <div class="field">
+        <label for="f-expiry">Use-by date</label>
+        <div class="with-button">
+          <input id="f-expiry" type="date">
+          <button id="f-expiry-clear" class="btn" type="button">Clear</button>
+        </div>
+      </div>
+    </div>
+    <div class="dialog-actions">
+      <button id="f-delete" class="btn danger" type="button">Delete</button>
+      <span class="spacer"></span>
+      <button id="f-cancel" class="btn" type="button">Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Add or rename a category -->
+<dialog id="category-dialog" aria-labelledby="category-title">
+  <form id="category-form" novalidate>
+    <h2 id="category-title">Category</h2>
+    <label class="field">Name
+      <input id="c-name" type="text" maxlength="40" autocomplete="off" autocapitalize="sentences">
+    </label>
+    <p id="c-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="c-delete" class="btn danger" type="button">Delete</button>
+      <span class="spacer"></span>
+      <button id="c-cancel" class="btn" type="button">Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Use-by dates for items just bought -->
+<dialog id="putaway-dialog" aria-labelledby="putaway-title">
+  <form id="putaway-form" novalidate>
+    <h2 id="putaway-title">Use-by dates</h2>
+    <p class="hint">These went into your inventory. Add use-by dates for the ones you want tracked, or skip.</p>
+    <div id="putaway-list" class="stack"></div>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button id="p-skip" class="btn" type="button">Skip</button>
+      <button class="btn primary" type="submit">Save dates</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Yes/no confirmation -->
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text" class="hint"></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button class="btn" value="cancel">Cancel</button>
+      <button id="confirm-ok" class="btn primary" value="ok">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="app.js?v=1.0.0"></script>
+</body>
+</html>
