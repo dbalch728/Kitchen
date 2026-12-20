@@ -1,6 +1,7 @@
 'use strict';
 (() => {
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.3.0';
+  const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
 
@@ -77,6 +78,7 @@
   const ICON_UP = 'M6 15l6-6 6 6';
   const ICON_DOWN = 'M6 9l6 6 6-6';
   const ICON_GRIP = 'M5 8h14M5 12h14M5 16h14';
+  const ICON_BARCODE = 'M4 6v12M7.5 6v12M11 6v8M14 6v8M17.5 6v12M20 6v12';
 
   const uid = () => (window.crypto && crypto.randomUUID
     ? crypto.randomUUID()
@@ -268,6 +270,7 @@
         choices: stopId || !Array.isArray(it.choices) ? [] : it.choices.map(cleanSpot).filter(Boolean).slice(0, 4),
         looked: parseISO(it.looked) ? it.looked : '',
         codes: cleanCodes(it.codes, seenCodes),
+        bought: parseISO(it.bought) ? it.bought : '',
       });
     }
     return s;
@@ -390,6 +393,7 @@
       choices: [],
       looked: '',
       codes: [],
+      bought: '',
     };
   }
 
@@ -425,6 +429,14 @@
     it.inCart = false;
     it.auto = false;
     it.listQty = 1;
+  }
+
+  // Puts an item the app already knows on the grocery list.
+  function putOnList(it) {
+    it.onList = true;
+    it.inCart = false;
+    it.auto = false;
+    it.listQty = isLow(it) ? needQty(it) : 1;
   }
 
   function expiringItems() {
@@ -841,6 +853,7 @@
   function applyScan(it) {
     if (scan.mode === 'in') {
       it.tracked = true;
+      it.bought = toISO(new Date());
       setQty(it, it.qty + 1);
       return `${it.name}: ${fmtQty(it.qty)} in stock now`;
     }
@@ -851,10 +864,7 @@
       return `${it.name}: ${fmtQty(it.qty)} left` + (!wasOnList && it.onList ? ', added to your list' : '');
     }
     if (it.onList) return `${it.name} is already on your list`;
-    it.onList = true;
-    it.inCart = false;
-    it.auto = false;
-    it.listQty = isLow(it) ? needQty(it) : 1;
+    putOnList(it);
     return `${it.name}: added to your list`;
   }
 
@@ -867,7 +877,7 @@
   function loadReader() {
     if (!readerLoading) {
       readerLoading = new Promise((resolve, reject) => {
-        const tagEl = el('script', { src: 'zxing-reader.js?v=' + APP_VERSION });
+        const tagEl = el('script', { src: 'zxing-reader.js?v=' + READER_VERSION });
         tagEl.onload = resolve;
         tagEl.onerror = () => reject(new Error('reader'));
         document.head.append(tagEl);
@@ -875,7 +885,7 @@
         const Z = window.ZXingWASM;
         // The reader's engine file is fetched from this site, never from an outside server.
         await Z.prepareZXingModule({
-          overrides: { locateFile: (file) => (/\.wasm$/.test(file) ? 'zxing_reader.wasm?v=' + APP_VERSION : file) },
+          overrides: { locateFile: (file) => (/\.wasm$/.test(file) ? 'zxing_reader.wasm?v=' + READER_VERSION : file) },
           fireImmediately: true,
         });
         const options = { formats: ['EAN13', 'EAN8', 'UPCA', 'UPCE'], tryHarder: true, maxNumberOfSymbols: 1 };
@@ -1143,6 +1153,7 @@
     else if (tab === 'stock') renderStock();
     else if (tab === 'expiring') renderExpiring();
     else renderSetup();
+    if ($('#past-dialog').open) renderPast();
   }
 
   function setBadge(sel, n) {
@@ -1181,7 +1192,7 @@
     const cart = onList.filter((i) => i.inCart).sort(byName);
 
     if (!onList.length) {
-      body.append(emptyState('Your list is empty', 'Add items above. Inventory items with a low-stock level add themselves when they run low.'));
+      body.append(emptyState('Your list is empty', 'Add items above, or tap the clock button to pick from past items. Inventory items with a low-stock level add themselves when they run low.'));
     }
     const placedIds = new Set();
     for (const s of state.stops) {
@@ -1267,16 +1278,100 @@
     }
     commit(() => {
       if (it) {
-        it.onList = true;
-        it.inCart = false;
-        it.auto = false;
-        it.listQty = isLow(it) ? needQty(it) : 1;
+        putOnList(it);
       } else {
         it = newItem({ name, categoryId: suggestCategory(name), onList: true });
         state.items.push(it);
       }
     });
     if (!it.stopId && !it.choices.length && !it.looked) queueLookup(it.id);
+  }
+
+  // ----- Past items -----
+  // Everything the app remembers that is not on the list, so it can go back on with one tap.
+
+  let pastTouched = new Set(); // rows changed since the sheet opened; they stay put so a mis-tap is easy to reverse
+
+  function openPast() {
+    pastTouched = new Set();
+    $('#past-search').value = '';
+    renderPast();
+    const dlg = $('#past-dialog');
+    dlg.showModal();
+    dlg.scrollTop = 0;
+  }
+
+  function renderPast() {
+    const dlg = $('#past-dialog');
+    const list = $('#past-list');
+    const q = $('#past-search').value.trim().toLowerCase();
+    const known = state.items.filter((i) => !i.onList || pastTouched.has(i.id));
+    const shown = known.filter((i) => !q || i.name.toLowerCase().includes(q)).sort(byName);
+    const isOut = (i) => i.tracked && i.qty <= 0;
+    const out = shown.filter(isOut);
+    const rest = shown.filter((i) => !isOut(i));
+
+    const active = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.past-row') : null;
+    const focusId = active ? active.dataset.id : null;
+    const scrolled = dlg.scrollTop;
+
+    const nodes = [];
+    if (!shown.length) {
+      nodes.push(q && known.length
+        ? emptyState('No matches', 'No past item has that in its name.')
+        : state.items.length
+          ? emptyState('Nothing to add', 'Everything the app remembers is already on your list.')
+          : emptyState('Nothing here yet', 'Items you add or scan are remembered here once they are off your list.'));
+    } else {
+      if (out.length) nodes.push(groupHeader('Out of stock', { count: out.length }), card(out.map(pastRow)));
+      if (rest.length) {
+        if (out.length) nodes.push(groupHeader('Other items', { count: rest.length }));
+        nodes.push(card(rest.map(pastRow)));
+      }
+    }
+    list.replaceChildren(...nodes);
+
+    const added = state.items.filter((i) => i.onList && pastTouched.has(i.id)).length;
+    const hint = $('#past-hint');
+    hint.hidden = !shown.length;
+    hint.textContent = added
+      ? `${plural(added, 'item')} added to your list. Tap one again to take it back off.`
+      : 'Tap an item to put it on your grocery list.';
+
+    dlg.scrollTop = scrolled;
+    if (focusId != null) {
+      const again = $$('.past-row', list).find((r) => r.dataset.id === focusId);
+      if (again) again.focus({ preventScroll: true });
+    }
+  }
+
+  function pastRow(it) {
+    const stock = !it.tracked ? null
+      : it.qty <= 0 ? tag('Out', 'danger')
+        : el('span', { text: `\u00b7 ${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''} in stock` });
+    return el('button', {
+      class: 'row past-row' + (it.onList ? ' is-added' : ''),
+      type: 'button',
+      dataset: { id: it.id },
+      'aria-pressed': String(it.onList),
+      onclick: () => togglePast(it),
+    },
+      el('span', { class: 'row-main' },
+        el('span', { class: 'row-name' },
+          it.name,
+          it.codes.length ? el('span', { class: 'mini-icon', role: 'img', 'aria-label': 'Barcode saved' }, icon(ICON_BARCODE)) : null),
+        el('span', { class: 'row-sub' },
+          el('span', { text: catName(it.categoryId) }),
+          stock,
+          it.tracked && it.qty > 0 && isLow(it) ? tag('Low', 'warn') : null)),
+      el('span', { class: 'past-mark', text: it.onList ? '\u2713 On list' : '+ Add' }));
+  }
+
+  function togglePast(it) {
+    const adding = !it.onList;
+    pastTouched.add(it.id);
+    commit(() => { if (adding) putOnList(it); else takeOffList(it); });
+    if (adding && !it.stopId && !it.choices.length && !it.looked) queueLookup(it.id);
   }
 
   function doneShopping() {
@@ -1287,6 +1382,7 @@
     for (const it of cart) {
       const bought = it.listQty;
       takeOffList(it);
+      it.bought = toISO(new Date());
       if (it.tracked) {
         setQty(it, it.qty + bought);
         restocked.push(it);
@@ -2045,6 +2141,9 @@
   $('#add-form').addEventListener('submit', (e) => { e.preventDefault(); addToList($('#add-name').value); });
   $('#add-name').addEventListener('input', renderSuggestions);
   $('#done-shopping').addEventListener('click', doneShopping);
+  $('#past-open').addEventListener('click', openPast);
+  $('#past-close').addEventListener('click', () => $('#past-dialog').close());
+  $('#past-search').addEventListener('input', renderPast);
 
   $$('#stock-filter button').forEach((b) => b.addEventListener('click', () => { stockFilter = b.dataset.loc; renderStock(); }));
   $('#stock-search').addEventListener('input', (e) => { stockSearch = e.target.value; renderStock(); });
