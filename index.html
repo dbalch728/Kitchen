@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=1.6.0">
+<link rel="stylesheet" href="app.css?v=1.7.0">
 </head>
 <body>
 
@@ -161,11 +161,17 @@
 <!-- Add or edit an item -->
 <dialog id="item-dialog" aria-labelledby="item-title">
   <form id="item-form" novalidate>
-    <h2 id="item-title" tabindex="-1" autofocus>Edit item</h2>
+    <div class="item-head">
+      <h2 id="item-title" tabindex="-1" autofocus>Edit item</h2>
+      <span id="f-pic" class="pic-slot"></span>
+    </div>
     <label class="field">Name
       <input id="f-name" type="text" maxlength="80" autocomplete="off" autocapitalize="sentences">
     </label>
     <p id="f-error" class="error" role="alert" hidden></p>
+    <label class="field">Brand (optional)
+      <input id="f-brand" type="text" maxlength="40" autocomplete="off" autocapitalize="words">
+    </label>
     <label class="field">Category
       <select id="f-category"></select>
     </label>
@@ -362,7 +368,10 @@
 <dialog id="identify-dialog" aria-labelledby="identify-title">
   <form id="identify-form" novalidate>
     <h2 id="identify-title" tabindex="-1" autofocus>New barcode</h2>
-    <p id="i-product" class="hint"></p>
+    <div class="i-head">
+      <p id="i-product" class="hint"></p>
+      <span id="i-pic" class="pic-slot"></span>
+    </div>
     <div id="i-matches" class="stack"></div>
     <label class="field">Or save it as a new item named
       <input id="i-name" type="text" maxlength="80" autocomplete="off" autocapitalize="sentences">
@@ -409,6 +418,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=1.6.0"></script>
+<script src="app.js?v=1.7.0"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '1.6.0';
+  const APP_VERSION = '1.7.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -94,6 +94,7 @@
     return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
   };
   const fmtQty = (n) => String(Math.round(n * 100) / 100);
+  const tidyText = (v, max) => str(v, max).replace(/[\u00ae\u2122\u00a9]/g, '').replace(/\s+/g, ' ').trim();
   const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const sameText = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -146,7 +147,7 @@
     const idOf = Object.fromEntries(stops.map((s) => [s.name, s.id]));
     return {
       schema: 2,
-      settings: { expiringDays: 7, lastExport: '', storeId: '', storeName: '', flipSides: false, pastSort: 'out' },
+      settings: { expiringDays: 7, lastExport: '', storeId: '', storeName: '', flipSides: false, pastSort: 'out', brandsFilled: false },
       stops,
       areaMap: {},
       aliases: {},
@@ -188,6 +189,7 @@
     s.settings.storeName = s.settings.storeId ? str(set.storeName, 80) : '';
     s.settings.flipSides = !!set.flipSides;
     s.settings.pastSort = PAST_SORTS.includes(set.pastSort) ? set.pastSort : 'out';
+    s.settings.brandsFilled = !!set.brandsFilled;
 
     const stopIds = new Set();
     if (!v1) {
@@ -256,6 +258,7 @@
       s.items.push({
         id,
         name,
+        brand: tidyText(it.brand, 40),
         categoryId: catIds.has(it.categoryId) ? it.categoryId : 'other',
         tracked: it.tracked !== false,
         location: LOCATIONS.some((l) => l.id === it.location) ? it.location : 'pantry',
@@ -381,6 +384,7 @@
     return {
       id: uid(),
       name: p.name || '',
+      brand: '',
       categoryId,
       tracked: true,
       location: p.location || defaultLocation(categoryId),
@@ -704,15 +708,21 @@
       try {
         const product = await fetchProduct(code);
         const it = state.items.find((i) => i.id === id); // the data may have been replaced while waiting
-        if (!it || it.stopSource === 'manual') return;
-        const spot = product ? productSpot(product) : null;
+        if (!it) return;
+        const branded = noteBrand(it, product);
+        const byHand = it.stopSource === 'manual';
+        const spot = product && !byHand ? productSpot(product) : null;
         if (spot && applySpot(it, spot)) {
           it.looked = toISO(new Date());
           save();
           render();
-        } else if (!it.stopId && !it.choices.length && !it.looked) {
-          await lookupItem(id);
+          return;
         }
+        if (branded) {
+          save();
+          render();
+        }
+        if (!byHand && !it.stopId && !it.choices.length && !it.looked) await lookupItem(id);
       } catch (err) {
         if (!lookupWarned) {
           lookupWarned = true;
@@ -884,6 +894,7 @@
   // Remembers a barcode on an item and, if Kroger said where the product is, files the item there.
   function attachCode(it, code, product) {
     if (it.codes.length < 20) it.codes.push(code);
+    noteBrand(it, product);
     const spot = product && it.stopSource !== 'manual' ? productSpot(product) : null;
     if (spot && applySpot(it, spot)) it.looked = toISO(new Date());
     return it;
@@ -965,9 +976,10 @@
     scan.mode = mode;
     $$('#scan-mode button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
   }
-  function setScanStatus(text, undoSnap) {
+  function setScanStatus(text, undoSnap, it) {
     const p = $('#scan-status');
-    p.replaceChildren(el('span', { text }));
+    const pic = it ? itemPicture(it, 'pic-scan') : null;
+    p.replaceChildren(...(pic ? [pic] : []), el('span', { text }));
     if (undoSnap) {
       p.append(el('button', { class: 'btn small', type: 'button', text: 'Undo', onclick: () => {
         const cur = keep && keep.host === '#scan-keep' ? keepItem() : null;
@@ -1135,7 +1147,7 @@
     render();
     if (scan.shown) logScan(scan.shown);
     scan.shown = text;
-    setScanStatus(text, snap);
+    setScanStatus(text, snap, it);
     askKeep(it, '#scan-keep');
     if (fresh && !it.stopId && !it.looked) queueLookup(it.id);
   }
@@ -1165,6 +1177,7 @@
         : lookupReady() ? 'Kroger does not list this barcode at your store.'
         : 'The Kroger lookup is not set up, so the app cannot name it.';
       $('#i-name').value = product ? shortName(product) : '';
+      putPicture('#i-pic', product ? picture('new', [product.upc, ...picIds(code)], 'pic-mid') : null);
       $('#i-keep').value = '';
       showError('#i-error', '');
       const link = (it) => {
@@ -1204,6 +1217,75 @@
       d.showModal();
     });
   }
+
+  // ----- Brand and product pictures -----
+
+  // The maker of a product found by its barcode. A brand typed in by hand is left alone.
+  function noteBrand(it, product) {
+    const b = product ? tidyText(product.brand, 40) : '';
+    if (!b || it.brand) return false;
+    it.brand = b;
+    return true;
+  }
+  // The brand as shown under an item's name; left out when the name already says it.
+  const brandText = (it) => (it.brand && !it.name.toLowerCase().includes(it.brand.toLowerCase()) ? it.brand : '');
+
+  // One catch-up after updating: brands for barcodes that were saved before the app kept them.
+  function fillBrands() {
+    if (state.settings.brandsFilled || !lookupReady()) return;
+    const todo = state.items.filter((i) => !i.brand && i.codes.length).slice(0, 100).map((i) => [i.id, i.codes[0]]);
+    chain = chain.then(async () => {
+      try {
+        for (const [id, code] of todo) {
+          const product = await fetchProduct(code);
+          const it = state.items.find((i) => i.id === id);
+          if (it) noteBrand(it, product);
+        }
+        state.settings.brandsFilled = true;
+      } catch (err) {
+        // Not reachable just now: it is tried again the next time the app opens.
+      }
+      save();
+      render();
+    });
+  }
+
+  // Pictures are shown for items with a saved barcode. They come straight from Kroger's website
+  // by product number and are not stored in the app; one that will not load is simply left out.
+  const PIC_BASE = 'https://www.kroger.com/product/images/medium/front/';
+  const PIC_RETRY = 2 * 60 * 1000;
+  const picBad = new Map();   // address -> when it last failed, so a failure is not retried at once
+  const picNodes = new Map(); // one <img> per item and place, reused so a redraw does not reload it
+
+  // The numbers Kroger may file a barcode under: without its check digit, then with it.
+  const picIds = (code) => (code ? [code.slice(0, 13), code.slice(1)] : []);
+
+  function picture(key, ids, cls) {
+    const now = Date.now();
+    const urls = [...new Set(ids.filter((id) => typeof id === 'string' && /^\d{13}$/.test(id)))]
+      .map((id) => PIC_BASE + id)
+      .filter((u) => !(picBad.has(u) && now - picBad.get(u) < PIC_RETRY));
+    if (!urls.length) return null;
+    const cacheKey = `${key}|${cls}|${urls[0]}`;
+    const old = picNodes.get(cacheKey);
+    if (old) return old;
+    const img = el('img', { class: 'pic ' + cls, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', draggable: 'false' });
+    let n = 0;
+    img.addEventListener('error', () => {
+      picBad.set(urls[n], Date.now());
+      n += 1;
+      if (n < urls.length) { img.src = urls[n]; return; }
+      picNodes.delete(cacheKey);
+      const wrap = img.parentElement;
+      if (wrap && wrap.classList.contains('pic-wrap')) wrap.hidden = true;
+      img.hidden = true;
+    });
+    img.src = urls[0];
+    picNodes.set(cacheKey, img);
+    return img;
+  }
+  const itemPicture = (it, cls) => (it && it.codes.length ? picture(it.id, picIds(it.codes[0]), cls) : null);
+  const putPicture = (sel, pic) => $(sel).replaceChildren(...(pic ? [pic] : []));
 
   // ---------- Drawing ----------
 
@@ -1288,6 +1370,8 @@
     const single = it.listQty <= 1;
     const noArea = !it.inCart && !effectiveStop(it);
     const shelf = it.inCart ? '' : shelfText(it);
+    const brand = brandText(it);
+    const pic = itemPicture(it, 'pic-row');
     return el('div', { class: 'row' + (it.inCart ? ' in-cart' : '') },
       el('label', { class: 'check' },
         el('input', {
@@ -1296,10 +1380,13 @@
           'aria-label': (it.inCart ? 'Take out of cart: ' : 'Put in cart: ') + it.name,
           onchange: () => commit(() => { it.inCart = !it.inCart; }),
         })),
+      // The picture opens the item, like its name; it is skipped by screen readers as a duplicate.
+      pic ? el('button', { class: 'pic-wrap', type: 'button', tabindex: '-1', 'aria-hidden': 'true', onclick: () => openItem(it.id) }, pic) : null,
       el('div', { class: 'row-body' },
         el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
           el('span', { class: 'row-name', text: it.name }),
-          isLow(it) || noArea || shelf ? el('span', { class: 'row-sub' },
+          brand || isLow(it) || noArea || shelf ? el('span', { class: 'row-sub' },
+            brand ? el('span', { class: 'brand', text: brand }) : null,
             noArea ? el('span', { text: catName(it.categoryId) }) : null,
             shelf ? el('span', { class: 'shelf', text: shelf }) : null,
             isLow(it) ? tag('Low stock', 'warn') : null) : null),
@@ -1493,7 +1580,7 @@
     const mode = state.settings.pastSort;
     const q = $('#past-search').value.trim().toLowerCase();
     const known = state.items.filter((i) => !i.onList || pastTouched.has(i.id));
-    const shown = known.filter((i) => !q || i.name.toLowerCase().includes(q));
+    const shown = known.filter((i) => !q || `${i.name} ${i.brand}`.toLowerCase().includes(q));
 
     const active = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.past-row') : null;
     const focusId = active ? active.dataset.id : null;
@@ -1542,6 +1629,7 @@
     if (mode === 'recent' && it.bought) words.push(boughtText(it));
     else if (mode !== 'category') words.push(catName(it.categoryId));
     if (it.tracked && it.qty > 0) words.push(`${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''} in stock`);
+    if (brandText(it)) words.unshift(brandText(it));
     const tags = [
       it.tracked && it.qty <= 0 ? tag('Out', 'danger') : null,
       it.tracked && it.qty > 0 && isLow(it) ? tag('Low', 'warn') : null,
@@ -1602,7 +1690,7 @@
     const q = stockSearch.trim().toLowerCase();
     const items = state.items.filter((i) => i.tracked
       && (stockFilter === 'all' || i.location === stockFilter)
-      && (!q || i.name.toLowerCase().includes(q)));
+      && (!q || `${i.name} ${i.brand}`.toLowerCase().includes(q)));
     if (!items.length) {
       body.append(q
         ? emptyState('No matches', 'Nothing in your inventory matches that search.')
@@ -1630,6 +1718,7 @@
       el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
         el('span', { class: 'row-name', text: it.name }),
         el('span', { class: 'row-sub' },
+          brandText(it) ? el('span', { class: 'brand', text: brandText(it) }) : null,
           el('span', { text: catName(it.categoryId) }),
           it.qty <= 0 ? tag('Out', 'danger') : (isLow(it) ? tag('Low', 'warn') : null),
           expiryTag(it),
@@ -1977,6 +2066,8 @@
     };
     $('#item-title').textContent = it ? 'Edit item' : 'New item';
     $('#f-name').value = base.name;
+    $('#f-brand').value = base.brand;
+    putPicture('#f-pic', it ? itemPicture(it, 'pic-big') : null);
     fillSelect($('#f-category'), state.categories.map((c) => [c.id, c.name]), base.categoryId);
     fillSelect($('#f-location'), LOCATIONS.map((l) => [l.id, l.name]), base.location);
     fillItemStops(stopId);
@@ -2051,6 +2142,7 @@
       const cat = $('#f-category').value;
       renamed = !isNew && it.name.toLowerCase() !== name.toLowerCase();
       it.name = name;
+      it.brand = tidyText($('#f-brand').value, 40);
       it.categoryId = catById(cat) ? cat : 'other';
       it.tracked = $('#f-tracked').checked;
       it.location = LOCATIONS.some((l) => l.id === $('#f-location').value) ? $('#f-location').value : 'pantry';
@@ -2707,5 +2799,6 @@
   if (!loadProblem) save(); // writes converted data straight away when an older version's data was loaded
   $('#kroger-section').open = !lookupReady();
   render();
+  fillBrands();
   if (loadProblem) toast('Saved data could not be read, so the app started empty. Restore a backup under Setup.');
 })();

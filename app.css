@@ -704,3 +704,18 @@ dialog .keep-bar { margin-top: 0; }
 .keep-bar .btn.small { flex: none; }
 /* In the scanner the earlier-scans log makes room while the question shows. */
 .keep-bar:not([hidden]) + .scan-log { display: none; }
+
+/* Product pictures and brand */
+.pic { display: block; object-fit: contain; background: #fff; border: 1px solid var(--border); border-radius: 8px; }
+.pic-row, .pic-scan { width: 44px; height: 44px; }
+.pic-mid, .pic-big { width: 72px; height: 72px; }
+.pic-wrap { flex: none; padding: 0; border: 0; border-radius: 8px; background: none; }
+.row.in-cart .pic { opacity: 0.45; }
+.scan-status .pic { flex: none; }
+.pic-slot { flex: none; }
+.pic-slot:empty { display: none; }
+.i-head { display: flex; align-items: flex-start; gap: 12px; }
+.i-head .hint { flex: 1; min-width: 0; }
+.item-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.item-head h2 { flex: 1; min-width: 0; }
+.row-sub .brand { flex-basis: 100%; overflow-wrap: anywhere; }
