@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '1.7.0';
+  const APP_VERSION = '1.8.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -1284,7 +1284,7 @@
     picNodes.set(cacheKey, img);
     return img;
   }
-  const itemPicture = (it, cls) => (it && it.codes.length ? picture(it.id, picIds(it.codes[0]), cls) : null);
+  const itemPicture = (it, cls, place = '') => (it && it.codes.length ? picture(place + it.id, picIds(it.codes[0]), cls) : null);
   const putPicture = (sel, pic) => $(sel).replaceChildren(...(pic ? [pic] : []));
 
   // ---------- Drawing ----------
@@ -1623,6 +1623,10 @@
     return 'Bought ' + (d != null && d <= 0 && d >= -6 ? relDays(d) : fmtDate(it.bought));
   }
 
+  function pastPic(it) {
+    const pic = itemPicture(it, 'pic-row', 'past:');
+    return pic ? el('span', { class: 'pic-wrap' }, pic) : null;
+  }
   function pastRow(it, mode) {
     // What the heading already says is left off the line under the name.
     const words = [];
@@ -1641,6 +1645,7 @@
       'aria-pressed': String(it.onList),
       onclick: () => togglePast(it),
     },
+      pastPic(it),
       el('span', { class: 'row-main' },
         el('span', { class: 'row-name' },
           it.name,
@@ -1714,7 +1719,9 @@
   }
 
   function stockRow(it) {
+    const pic = itemPicture(it, 'pic-row', 'stock:');
     return el('div', { class: 'row' + (it.qty <= 0 ? ' is-out' : '') },
+      pic ? el('button', { class: 'pic-wrap', type: 'button', tabindex: '-1', 'aria-hidden': 'true', onclick: () => openItem(it.id) }, pic) : null,
       el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
         el('span', { class: 'row-name', text: it.name }),
         el('span', { class: 'row-sub' },
