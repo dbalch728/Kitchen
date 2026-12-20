@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=1.1.0">
+<link rel="stylesheet" href="app.css?v=1.2.0">
 </head>
 <body>
 
@@ -26,6 +26,7 @@
     <form id="add-form" class="add-form" autocomplete="off">
       <input id="add-name" type="text" placeholder="Add an item" aria-label="Item to add to the list" maxlength="80" enterkeyhint="done" autocapitalize="sentences">
       <button class="btn primary" type="submit">Add</button>
+      <button id="scan-list" class="btn icon-only" type="button" aria-label="Scan a barcode"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12M7.5 6v12M11 6v8M14 6v8M17.5 6v12M20 6v12"/></svg></button>
     </form>
     <div id="add-suggest" class="chips"></div>
     <p id="layout-tip" class="hint" hidden></p>
@@ -43,6 +44,7 @@
     </div>
     <div class="toolbar">
       <input id="stock-search" type="search" placeholder="Search inventory" aria-label="Search inventory" autocomplete="off">
+      <button id="scan-stock" class="btn icon-only" type="button" aria-label="Scan a barcode"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12M7.5 6v12M11 6v8M14 6v8M17.5 6v12M20 6v12"/></svg></button>
       <button id="stock-add" class="btn primary" type="button">New item</button>
     </div>
     <div id="stock-body"></div>
@@ -76,6 +78,10 @@
         </div>
         <div id="store-results" class="stack"></div>
       </form>
+      <div class="card pad stack">
+        <label class="switch-row"><span>Swap left and right</span><input id="flip-sides" type="checkbox"></label>
+        <p class="hint">Kroger gives each item's aisle side for one walking direction. Turn this on if items shown as Left are on your right.</p>
+      </div>
       <div class="card pad stack">
         <p class="hint">Checks every item that has not been looked up before. Items you filed by hand are left alone.</p>
         <button id="lookup-all" class="btn" type="button">Look up items not yet checked</button>
@@ -163,6 +169,10 @@
       </div>
     </div>
     <p id="f-kroger" class="hint" hidden></p>
+    <div id="f-codes-row" class="switch-row" hidden>
+      <span id="f-codes"></span>
+      <button id="f-codes-forget" class="btn small" type="button">Forget</button>
+    </div>
     <label class="switch-row"><span>On the grocery list</span><input id="f-onlist" type="checkbox"></label>
     <label class="switch-row"><span>Keep in inventory</span><input id="f-tracked" type="checkbox"></label>
     <div id="f-stock-fields" class="stack">
@@ -271,6 +281,49 @@
   </div>
 </dialog>
 
+<!-- Barcode scanner -->
+<dialog id="scan-dialog" aria-labelledby="scan-title">
+  <div class="dialog-body">
+    <div class="scan-head">
+      <h2 id="scan-title" tabindex="-1" autofocus>Scan a barcode</h2>
+      <button id="scan-close" class="btn" type="button">Done</button>
+    </div>
+    <div id="scan-mode" class="segmented" role="group" aria-label="What a scan does">
+      <button type="button" data-mode="list" aria-pressed="true">Add to list</button>
+      <button type="button" data-mode="in" aria-pressed="false">Stock +1</button>
+      <button type="button" data-mode="out" aria-pressed="false">Use 1</button>
+    </div>
+    <div id="scan-view" class="scan-view">
+      <video id="scan-video" playsinline muted autoplay></video>
+      <div class="scan-guide" aria-hidden="true"></div>
+    </div>
+    <p id="scan-status" class="scan-status" role="status"></p>
+    <ul id="scan-log" class="scan-log" aria-label="Earlier scans"></ul>
+    <form id="scan-manual" class="with-button" autocomplete="off" novalidate>
+      <input id="scan-code" type="text" inputmode="numeric" maxlength="20" placeholder="Or type the number" aria-label="Barcode number">
+      <button class="btn" type="submit">Enter</button>
+    </form>
+  </div>
+</dialog>
+
+<!-- A barcode the app has not seen before -->
+<dialog id="identify-dialog" aria-labelledby="identify-title">
+  <form id="identify-form" novalidate>
+    <h2 id="identify-title" tabindex="-1" autofocus>New barcode</h2>
+    <p id="i-product" class="hint"></p>
+    <div id="i-matches" class="stack"></div>
+    <label class="field">Or save it as a new item named
+      <input id="i-name" type="text" maxlength="80" autocomplete="off" autocapitalize="sentences">
+    </label>
+    <p id="i-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button id="i-skip" class="btn" type="button">Skip</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- Use-by dates for items just bought -->
 <dialog id="putaway-dialog" aria-labelledby="putaway-title">
   <form id="putaway-form" novalidate>
@@ -300,6 +353,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=1.1.0"></script>
+<script src="app.js?v=1.2.0"></script>
 </body>
 </html>

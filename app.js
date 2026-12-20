@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '1.1.0';
+  const APP_VERSION = '1.2.0';
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
 
@@ -143,7 +143,7 @@
     const idOf = Object.fromEntries(stops.map((s) => [s.name, s.id]));
     return {
       schema: 2,
-      settings: { expiringDays: 7, lastExport: '', storeId: '', storeName: '' },
+      settings: { expiringDays: 7, lastExport: '', storeId: '', storeName: '', flipSides: false },
       stops,
       areaMap: {},
       aliases: {},
@@ -183,6 +183,7 @@
     s.settings.lastExport = typeof set.lastExport === 'string' ? set.lastExport : '';
     s.settings.storeId = /^[0-9A-Za-z]{8}$/.test(set.storeId) ? set.storeId : '';
     s.settings.storeName = s.settings.storeId ? str(set.storeName, 80) : '';
+    s.settings.flipSides = !!set.flipSides;
 
     const stopIds = new Set();
     if (!v1) {
@@ -236,6 +237,7 @@
     }
 
     const itemIds = new Set();
+    const seenCodes = new Set(); // a barcode belongs to one item only
     for (const it of raw.items) {
       if (!it || typeof it !== 'object') continue;
       const name = str(it.name, 80);
@@ -265,9 +267,21 @@
         kroger: spot,
         choices: stopId || !Array.isArray(it.choices) ? [] : it.choices.map(cleanSpot).filter(Boolean).slice(0, 4),
         looked: parseISO(it.looked) ? it.looked : '',
+        codes: cleanCodes(it.codes, seenCodes),
       });
     }
     return s;
+  }
+
+  function cleanCodes(list, seen) {
+    const out = [];
+    for (const c of Array.isArray(list) ? list : []) {
+      if (typeof c === 'string' && /^\d{14}$/.test(c) && !seen.has(c) && out.length < 20) {
+        seen.add(c);
+        out.push(c);
+      }
+    }
+    return out;
   }
 
   let loadProblem = false;
@@ -375,6 +389,7 @@
       kroger: null,
       choices: [],
       looked: '',
+      codes: [],
     };
   }
 
@@ -696,11 +711,421 @@
     p.hidden = !text;
   }
 
+  // Kroger gives left and right for one walking direction; the setting swaps them for the other.
+  function sideWord(k) {
+    if (!k || !k.side) return '';
+    return (k.side === 'L') !== !!state.settings.flipSides ? 'left' : 'right';
+  }
   function spotText(k) {
     const bits = [k.area];
-    if (k.side) bits.push(k.side === 'L' ? 'left side' : 'right side');
+    const side = sideWord(k);
+    if (side) bits.push(side + ' side');
     if (k.bay) bits.push('bay ' + k.bay);
     return bits.join(', ');
+  }
+  // Short form for a list row: "Left · Bay 12". Empty unless Kroger filed the item.
+  function shelfText(it) {
+    if (it.stopSource !== 'kroger' || !it.kroger) return '';
+    const side = sideWord(it.kroger);
+    const bits = [];
+    if (side) bits.push(side[0].toUpperCase() + side.slice(1));
+    if (it.kroger.bay) bits.push('Bay ' + it.kroger.bay);
+    return bits.join(' \u00b7 ');
+  }
+
+  // ---------- Barcodes ----------
+
+  const onlyDigits = (v) => String(v == null ? '' : v).replace(/\D/g, '');
+
+  // The last digit of a product barcode is worked out from the others. This recomputes it.
+  function checkDigit(body) {
+    let sum = 0;
+    for (let i = body.length - 1, w = 3; i >= 0; i--, w = 4 - w) sum += (body.charCodeAt(i) - 48) * w;
+    return String((10 - (sum % 10)) % 10);
+  }
+  const validCode = (c) => checkDigit(c.slice(0, -1)) === c.slice(-1);
+
+  // Small packages carry a squeezed 8-digit code (UPC-E). This restores the full 12 digits.
+  function expandUpcE(c) {
+    const d = c.slice(1, 7);
+    let body;
+    if (d[5] <= '2') body = d.slice(0, 2) + d[5] + '0000' + d.slice(2, 5);
+    else if (d[5] === '3') body = d.slice(0, 3) + '00000' + d.slice(3, 5);
+    else if (d[5] === '4') body = d.slice(0, 4) + '00000' + d[4];
+    else body = d.slice(0, 5) + '0000' + d[5];
+    return c[0] + body + c[7];
+  }
+
+  // Gives every way of reading the same barcode one spelling, 14 digits long.
+  // Returns null for anything that is not a valid product barcode.
+  function canonCode(raw, format) {
+    let c = onlyDigits(raw);
+    const fmt = String(format || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (c.length === 8 && fmt !== 'EAN8' && /^[01]/.test(c)) {
+      const full = expandUpcE(c);
+      if (validCode(full)) c = full;
+      else if (fmt === 'UPCE') return null;
+    }
+    if (![8, 12, 13, 14].includes(c.length) || !validCode(c)) return null;
+    c = c.padStart(14, '0');
+    if (/^0+$/.test(c)) return null;
+    // Labels printed at the meat or deli counter carry the price inside the barcode.
+    // Dropping the price part lets the next package of the same thing be recognised.
+    if (c.startsWith('002')) c = c.slice(0, 8) + '000000';
+    return c;
+  }
+
+  const findByCode = (code) => state.items.find((i) => i.codes.includes(code));
+
+  // Kroger numbers a product by its barcode without the last (check) digit, padded to
+  // 13 digits. The second spelling keeps that digit, in case a product is filed that way.
+  async function fetchProduct(code) {
+    for (const id of [code.slice(0, 13), code.slice(1)]) {
+      let data;
+      try {
+        data = await relay('/product', { id, loc: state.settings.storeId });
+      } catch (err) {
+        if (/Unknown address/.test(err.message)) throw relayError('old', 'The relay on Cloudflare needs the new relay file before it can look up barcodes.');
+        throw err;
+      }
+      if (data && data.product && data.product.name) return data.product;
+    }
+    return null;
+  }
+
+  // The first shelf location of a product that can be filed under a store area.
+  function productSpot(p) {
+    for (const loc of (p && Array.isArray(p.locations) ? p.locations : [])) {
+      const spot = cleanSpot({ ...loc, product: p.name, upc: p.upc });
+      if (spot && peekStop(spot.area, spot.number)) return spot;
+    }
+    return null;
+  }
+
+  // Kroger's product names are long. Dropping the brand and trademark signs gives a starting point to edit.
+  function shortName(p) {
+    const tidy = (v, max) => str(v, max).replace(/[\u00ae\u2122\u00a9]/g, '').replace(/\s+/g, ' ').trim();
+    let n = tidy(p.name, 120);
+    const brand = tidy(p.brand, 40);
+    if (brand && n.toLowerCase().startsWith(brand.toLowerCase() + ' ') && n.length > brand.length + 3) n = n.slice(brand.length + 1);
+    return n ? (n[0].toUpperCase() + n.slice(1)).slice(0, 80) : '';
+  }
+
+  const wordsOf = (text) => String(text).toLowerCase().replace(/[^a-z0-9%]+/g, ' ').split(' ').filter(Boolean)
+    .map((w) => (w.length > 3 ? w.replace(/(es|s)$/, '') : w));
+
+  // Items you already have that a scanned product could be: every word of the item's
+  // name appears in the product's name, or the name contains what was typed.
+  function itemsLike(productName, typed) {
+    const have = new Set(wordsOf(productName));
+    const q = String(typed || '').trim().toLowerCase();
+    const scored = [];
+    for (const it of state.items) {
+      const w = wordsOf(it.name);
+      const inProduct = w.length > 0 && w.every((x) => have.has(x));
+      const inTyped = q.length >= 2 && it.name.toLowerCase().includes(q);
+      if (inProduct || inTyped) scored.push({ it, score: (inTyped ? 100 : 0) + w.length });
+    }
+    return scored.sort((a, b) => b.score - a.score || byName(a.it, b.it)).slice(0, 4).map((x) => x.it);
+  }
+
+  // Remembers a barcode on an item and, if Kroger said where the product is, files the item there.
+  function attachCode(it, code, product) {
+    if (it.codes.length < 20) it.codes.push(code);
+    const spot = product && it.stopSource !== 'manual' ? productSpot(product) : null;
+    if (spot && applySpot(it, spot)) it.looked = toISO(new Date());
+    return it;
+  }
+
+  // What one scan does to an item, by the scanner's current setting. Returns the line to show.
+  function applyScan(it) {
+    if (scan.mode === 'in') {
+      it.tracked = true;
+      setQty(it, it.qty + 1);
+      return `${it.name}: ${fmtQty(it.qty)} in stock now`;
+    }
+    if (scan.mode === 'out') {
+      if (!it.tracked || it.qty <= 0) return `${it.name}: none in stock to use`;
+      const wasOnList = it.onList;
+      setQty(it, Math.max(0, it.qty - 1));
+      return `${it.name}: ${fmtQty(it.qty)} left` + (!wasOnList && it.onList ? ', added to your list' : '');
+    }
+    if (it.onList) return `${it.name} is already on your list`;
+    it.onList = true;
+    it.inCart = false;
+    it.auto = false;
+    it.listQty = isLow(it) ? needQty(it) : 1;
+    return `${it.name}: added to your list`;
+  }
+
+  // ----- The scanner -----
+
+  const scan = { open: false, mode: 'list', stream: null, timer: 0, busy: false, paused: false, last: '', lastAt: 0, shown: '', read: null, canvas: null, ctx: null };
+
+  // Loads the bundled barcode reader the first time the scanner is opened.
+  let readerLoading = null;
+  function loadReader() {
+    if (!readerLoading) {
+      readerLoading = new Promise((resolve, reject) => {
+        const tagEl = el('script', { src: 'zxing-reader.js?v=' + APP_VERSION });
+        tagEl.onload = resolve;
+        tagEl.onerror = () => reject(new Error('reader'));
+        document.head.append(tagEl);
+      }).then(async () => {
+        const Z = window.ZXingWASM;
+        // The reader's engine file is fetched from this site, never from an outside server.
+        await Z.prepareZXingModule({
+          overrides: { locateFile: (file) => (/\.wasm$/.test(file) ? 'zxing_reader.wasm?v=' + APP_VERSION : file) },
+          fireImmediately: true,
+        });
+        const options = { formats: ['EAN13', 'EAN8', 'UPCA', 'UPCE'], tryHarder: true, maxNumberOfSymbols: 1 };
+        return async (imageData) => (await Z.readBarcodes(imageData, options)).filter((r) => r.isValid !== false && r.text);
+      });
+      readerLoading.catch(() => { readerLoading = null; });
+    }
+    return readerLoading;
+  }
+
+  async function startCamera() {
+    stopCamera();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('nocamera');
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    });
+    if (!scan.open || document.hidden) { stream.getTracks().forEach((t) => t.stop()); return; }
+    scan.stream = stream;
+    const v = $('#scan-video');
+    v.srcObject = stream;
+    try { await v.play(); } catch (err) { /* the autoplay attribute covers it */ }
+  }
+  function stopCamera() {
+    if (scan.stream) scan.stream.getTracks().forEach((t) => t.stop());
+    scan.stream = null;
+    $('#scan-video').srcObject = null;
+  }
+  function cameraProblem(err) {
+    const n = err && err.name;
+    if (n === 'NotAllowedError' || n === 'SecurityError') return 'Camera access was refused. Allow the camera for this site in Safari\u2019s settings, or type the number below.';
+    if (n === 'NotFoundError' || n === 'OverconstrainedError' || (err && err.message === 'nocamera')) return 'No camera is available here. Type the number below.';
+    return 'The camera could not start. Close the scanner and try again, or type the number below.';
+  }
+
+  function setScanMode(mode) {
+    scan.mode = mode;
+    $$('#scan-mode button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+  }
+  function setScanStatus(text, undoSnap) {
+    const p = $('#scan-status');
+    p.replaceChildren(el('span', { text }));
+    if (undoSnap) {
+      p.append(el('button', { class: 'btn small', type: 'button', text: 'Undo', onclick: () => {
+        restore(undoSnap);
+        scan.shown = '';
+        scan.last = '';
+        setScanStatus('Undone.');
+      } }));
+    }
+  }
+  function logScan(text) {
+    const log = $('#scan-log');
+    log.prepend(el('li', { text }));
+    while (log.children.length > 4) log.lastChild.remove();
+  }
+
+  // A short tone and a flash confirm a read. Sound has to be switched on from a tap on an iPhone.
+  let sound = null;
+  function wakeSound() {
+    try {
+      sound = sound || new (window.AudioContext || window.webkitAudioContext)();
+      if (sound.state === 'suspended') sound.resume();
+    } catch (err) {
+      sound = null;
+    }
+  }
+  function scanFeedback() {
+    const view = $('#scan-view');
+    view.classList.remove('hit');
+    void view.offsetWidth; // restarts the flash
+    view.classList.add('hit');
+    try {
+      if (!sound) return;
+      const tone = sound.createOscillator();
+      const gain = sound.createGain();
+      tone.frequency.value = 1100;
+      gain.gain.value = 0.06;
+      tone.connect(gain);
+      gain.connect(sound.destination);
+      tone.start();
+      tone.stop(sound.currentTime + 0.08);
+    } catch (err) { /* sound is optional */ }
+  }
+
+  async function openScanner(mode) {
+    scan.open = true;
+    scan.paused = false;
+    scan.last = '';
+    scan.shown = '';
+    $('#scan-log').replaceChildren();
+    $('#scan-code').value = '';
+    setScanMode(mode);
+    setScanStatus('Starting the camera...');
+    wakeSound();
+    $('#scan-dialog').showModal();
+    const reader = loadReader();
+    reader.catch(() => {});
+    try {
+      await startCamera();
+    } catch (err) {
+      if (scan.open) setScanStatus(cameraProblem(err));
+      return;
+    }
+    try {
+      scan.read = await reader;
+    } catch (err) {
+      if (scan.open) setScanStatus('The barcode reader could not load. Check your connection and reopen the scanner, or type the number below.');
+      return;
+    }
+    if (!scan.open) return;
+    setScanStatus('Point the camera at a barcode.');
+    clearTimeout(scan.timer);
+    scanTick();
+  }
+
+  // Looks at the camera picture several times a second.
+  async function scanTick() {
+    if (!scan.open) return;
+    const v = $('#scan-video');
+    if (!scan.busy && !scan.paused && scan.stream && scan.read && v.readyState >= 2 && v.videoWidth) {
+      scan.busy = true;
+      try {
+        if (!scan.canvas) {
+          scan.canvas = document.createElement('canvas');
+          scan.ctx = scan.canvas.getContext('2d', { willReadFrequently: true });
+        }
+        // Only the middle band of the picture is read, where the guide box is: less to search.
+        const sw = Math.round(v.videoWidth * 0.9);
+        const sh = Math.round(v.videoHeight * 0.5);
+        const scale = Math.min(1, 960 / sw);
+        scan.canvas.width = Math.max(1, Math.round(sw * scale));
+        scan.canvas.height = Math.max(1, Math.round(sh * scale));
+        scan.ctx.drawImage(v, (v.videoWidth - sw) / 2, (v.videoHeight - sh) / 2, sw, sh, 0, 0, scan.canvas.width, scan.canvas.height);
+        const found = await scan.read(scan.ctx.getImageData(0, 0, scan.canvas.width, scan.canvas.height));
+        if (found.length) await seenCode(found[0].text, found[0].format);
+      } catch (err) { /* a bad frame: the next one will do */ }
+      scan.busy = false;
+    }
+    if (scan.open) scan.timer = setTimeout(scanTick, 140);
+  }
+
+  // A barcode stays in view for many frames, so the same one is not taken again
+  // until it has been out of sight for a couple of seconds.
+  async function seenCode(raw, format) {
+    const code = canonCode(raw, format);
+    if (!code) return;
+    const now = Date.now();
+    if (code === scan.last && now - scan.lastAt < 2500) {
+      scan.lastAt = now;
+      return;
+    }
+    await takeCode(code);
+  }
+
+  async function takeCode(code) {
+    scan.last = code;
+    scan.lastAt = Date.now();
+    scan.paused = true;
+    try {
+      await handleCode(code);
+    } finally {
+      scan.paused = false;
+      scan.lastAt = Date.now();
+    }
+  }
+
+  async function handleCode(code) {
+    const snap = snapshot();
+    let it = findByCode(code);
+    let fresh = false;
+    scanFeedback();
+    if (!it) {
+      let product = null;
+      let problem = '';
+      if (lookupReady()) {
+        setScanStatus('Looking it up...');
+        try { product = await fetchProduct(code); } catch (err) { problem = err.message; }
+      }
+      if (!scan.open) return;
+      it = await identify(code, product, problem);
+      if (!it) {
+        setScanStatus('Skipped. Nothing was saved.');
+        return;
+      }
+      fresh = true;
+    }
+    const text = applyScan(it);
+    save();
+    render();
+    if (scan.shown) logScan(scan.shown);
+    scan.shown = text;
+    setScanStatus(text, snap);
+    if (fresh && !it.stopId && !it.looked) queueLookup(it.id);
+  }
+
+  async function manualCode(e) {
+    e.preventDefault();
+    if (scan.paused) return;
+    const code = canonCode($('#scan-code').value);
+    if (!code) {
+      setScanStatus('That is not a valid barcode number. Check the digits and try again.');
+      return;
+    }
+    $('#scan-code').value = '';
+    $('#scan-code').blur();
+    await takeCode(code);
+  }
+
+  // Asks what a barcode that has not been seen before is.
+  // Resolves with the item it now belongs to, or null if skipped.
+  function identify(code, product, problem) {
+    return new Promise((resolve) => {
+      const d = $('#identify-dialog');
+      let result = null;
+      $('#i-product').textContent = product
+        ? `Kroger lists it as \u201c${str(product.name, 120)}\u201d${product.size ? ', ' + str(product.size, 20) : ''}.`
+        : problem ? `It could not be looked up. ${problem}`
+        : lookupReady() ? 'Kroger does not list this barcode at your store.'
+        : 'The Kroger lookup is not set up, so the app cannot name it.';
+      $('#i-name').value = product ? shortName(product) : '';
+      showError('#i-error', '');
+      const link = (it) => {
+        result = attachCode(it, code, product);
+        d.close();
+      };
+      const drawMatches = () => {
+        const list = itemsLike(product ? product.name : '', $('#i-name').value);
+        $('#i-matches').replaceChildren(...list.map((it) => el('button', { class: 'btn option', type: 'button', onclick: () => link(it) },
+          el('span', { text: 'Same as ' + it.name }),
+          el('small', { text: catName(it.categoryId) }))));
+      };
+      $('#i-name').oninput = drawMatches;
+      $('#identify-form').onsubmit = (e) => {
+        e.preventDefault();
+        const name = str($('#i-name').value, 80);
+        if (!name) return showError('#i-error', 'Enter a name, or pick one of your items.');
+        const existing = findByName(name);
+        if (existing) return link(existing);
+        let categoryId = suggestCategory(name);
+        if (categoryId === 'other' && product) categoryId = suggestCategory(product.name);
+        const it = newItem({ name, categoryId });
+        state.items.push(it);
+        link(it);
+      };
+      $('#i-skip').onclick = () => d.close();
+      d.addEventListener('close', () => resolve(result), { once: true });
+      drawMatches();
+      d.showModal();
+    });
   }
 
   // ---------- Drawing ----------
@@ -783,6 +1208,7 @@
   function listRow(it) {
     const single = it.listQty <= 1;
     const noArea = !it.inCart && !effectiveStop(it);
+    const shelf = it.inCart ? '' : shelfText(it);
     return el('div', { class: 'row' + (it.inCart ? ' in-cart' : '') },
       el('label', { class: 'check' },
         el('input', {
@@ -794,8 +1220,9 @@
       el('div', { class: 'row-body' },
         el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
           el('span', { class: 'row-name', text: it.name }),
-          isLow(it) || noArea ? el('span', { class: 'row-sub' },
+          isLow(it) || noArea || shelf ? el('span', { class: 'row-sub' },
             noArea ? el('span', { text: catName(it.categoryId) }) : null,
+            shelf ? el('span', { class: 'shelf', text: shelf }) : null,
             isLow(it) ? tag('Low stock', 'warn') : null) : null),
         it.choices.length && !it.inCart
           ? el('button', { class: 'tag-btn', type: 'button', text: 'Choose aisle', onclick: () => chooseFor(it.id) })
@@ -986,6 +1413,7 @@
     const ready = lookupReady();
     $('#kroger-state').textContent = ready ? 'On' : 'Not set up';
     $('#kroger-state').className = 'tag ' + (ready ? 'info' : 'warn');
+    $('#flip-sides').checked = !!state.settings.flipSides;
     const active = document.activeElement;
     if (active !== $('#relay-url')) $('#relay-url').value = r.url;
     if (active !== $('#relay-key')) $('#relay-key').value = r.key;
@@ -1269,6 +1697,11 @@
     $('#f-min').value = base.min ? fmtQty(base.min) : '';
     $('#f-expiry').value = base.expiry;
     $('#f-delete').hidden = !it;
+    editing.forgetCodes = false;
+    const codes = it ? it.codes.length : 0;
+    $('#f-codes-row').hidden = !codes;
+    $('#f-codes').textContent = codes ? `${plural(codes, 'barcode')} saved for scanning` : '';
+    $('#f-codes-forget').hidden = false;
     $('#f-stock-fields').hidden = !base.tracked;
     showError('#f-error', '');
     $('#item-dialog').showModal();
@@ -1354,6 +1787,7 @@
           takeOffList(it);
         }
       }
+      if (editing.forgetCodes) it.codes = [];
       lowAdded = !wasOnList && it.onList && it.auto;
     });
     $('#item-dialog').close();
@@ -1663,6 +2097,30 @@
   $('#aisles-form').addEventListener('submit', addAisles);
   $('#a-cancel').addEventListener('click', () => $('#aisles-dialog').close());
 
+  $('#f-codes-forget').addEventListener('click', () => {
+    editing.forgetCodes = true;
+    $('#f-codes').textContent = 'Its barcodes will be forgotten when you save.';
+    $('#f-codes-forget').hidden = true;
+  });
+
+  $('#scan-list').addEventListener('click', () => openScanner('list'));
+  $('#scan-stock').addEventListener('click', () => openScanner('in'));
+  $$('#scan-mode button').forEach((b) => b.addEventListener('click', () => setScanMode(b.dataset.mode)));
+  $('#scan-close').addEventListener('click', () => $('#scan-dialog').close());
+  $('#scan-manual').addEventListener('submit', manualCode);
+  $('#scan-dialog').addEventListener('close', () => {
+    scan.open = false;
+    clearTimeout(scan.timer);
+    stopCamera();
+  });
+  // The camera is released while the app is in the background and restarted on return.
+  document.addEventListener('visibilitychange', () => {
+    if (!scan.open) return;
+    if (document.hidden) stopCamera();
+    else if (!scan.stream) startCamera().catch((err) => setScanStatus(cameraProblem(err)));
+  });
+
+  $('#flip-sides').addEventListener('change', (e) => commit(() => { state.settings.flipSides = e.target.checked; }));
   $('#relay-form').addEventListener('submit', (e) => { e.preventDefault(); saveRelay(); });
   $('#store-form').addEventListener('submit', (e) => { e.preventDefault(); findStores(); });
   $('#lookup-all').addEventListener('click', lookupAll);
