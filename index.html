@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.0.0">
+<link rel="stylesheet" href="app.css?v=2.1.0">
 </head>
 <body>
 
@@ -121,12 +121,14 @@
     </div>
 
     <h2 id="share-title" class="group"><span>Sharing</span><span id="share-state" class="tag"></span></h2>
-    <p class="hint">Keeps one list and one inventory on two or more phones. Each phone needs the relay address and passcode entered at the top of this screen, and the relay needs a database attached in Cloudflare.</p>
+    <p class="hint">Keeps one list and one inventory on two or more phones. Each phone needs the relay address and passcode, typed in at the top of this screen or scanned from another phone’s invite code. The relay needs a database attached in Cloudflare.</p>
     <div class="card pad stack">
       <p id="share-status" class="hint" role="status"></p>
       <div class="button-row">
         <button id="share-on" class="btn" type="button">Turn on sharing</button>
+        <button id="share-scan" class="btn" type="button">Scan invite</button>
         <button id="share-sync" class="btn" type="button" hidden>Sync now</button>
+        <button id="share-invite" class="btn" type="button" hidden>Invite someone</button>
         <button id="share-off" class="btn" type="button" hidden>Turn off sharing</button>
       </div>
       <button id="share-back" class="btn" type="button" hidden></button>
@@ -416,6 +418,36 @@
 </dialog>
 
 <!-- A few named choices -->
+<dialog id="invite-dialog" aria-labelledby="invite-title">
+  <div class="dialog-body">
+    <h2 id="invite-title" tabindex="-1" autofocus>Invite someone</h2>
+    <div id="invite-code" class="invite-code" role="img" aria-label="Invite code"></div>
+    <ol class="steps">
+      <li>On the other phone, point the Camera at this code and open the link.</li>
+      <li>Add Kitchen to its Home Screen and open it from there.</li>
+      <li>In Setup, tap Scan invite and scan this code again.</li>
+    </ol>
+    <p class="hint">This code holds your relay passcode, so show it in person and never send a picture of it. If it will not scan, turn the brightness up.</p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button id="invite-close" class="btn primary" type="button">Done</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="join-dialog" aria-labelledby="join-title">
+  <div class="dialog-body">
+    <div class="scan-head">
+      <h2 id="join-title" tabindex="-1" autofocus>Scan an invite</h2>
+      <button id="join-close" class="btn" type="button">Cancel</button>
+    </div>
+    <div class="scan-view square">
+      <video id="join-video" playsinline muted autoplay></video>
+    </div>
+    <p id="join-status" class="scan-status" role="status"></p>
+  </div>
+</dialog>
+
 <dialog id="choice-dialog" aria-labelledby="choice-title">
   <div class="dialog-body">
     <h2 id="choice-title"></h2>
@@ -443,6 +475,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.0.0"></script>
+<script src="app.js?v=2.1.0"></script>
 </body>
 </html>

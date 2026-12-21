@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.0.0';
+  const APP_VERSION = '2.1.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -1087,7 +1087,11 @@
           fireImmediately: true,
         });
         const options = { formats: ['EAN13', 'EAN8', 'UPCA', 'UPCE'], tryHarder: true, maxNumberOfSymbols: 1 };
-        return async (imageData) => (await Z.readBarcodes(imageData, options)).filter((r) => r.isValid !== false && r.text);
+        const read = async (imageData) => (await Z.readBarcodes(imageData, options)).filter((r) => r.isValid !== false && r.text);
+        // Invite codes are read with the same engine, looking for a different kind of code.
+        const square = { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 1 };
+        read.qr = async (imageData) => (await Z.readBarcodes(imageData, square)).filter((r) => r.isValid !== false && r.text);
+        return read;
       });
       readerLoading.catch(() => { readerLoading = null; });
     }
@@ -1718,6 +1722,8 @@
     $('#share-on').hidden = sync.on;
     $('#share-sync').hidden = !sync.on;
     $('#share-off').hidden = !sync.on;
+    $('#share-invite').hidden = !sync.on;
+    $('#share-scan').hidden = sync.on;
     const before = sync.on ? null : readBefore();
     $('#share-back').hidden = !before;
     if (before) {
@@ -1907,6 +1913,494 @@
     setShareNote('Syncing...');
     await syncNow();
     setShareNote('');
+  }
+
+  // ---------- QR code drawing (for invites) ----------
+  // Turns a piece of text into a QR code: a square grid of dark (true) and light (false) squares.
+  // Written for this app, so nothing has to be fetched. It covers what an invite needs:
+  // plain bytes, sizes 1 to 25, and the two lighter levels of error correction (L and M).
+
+  const QR_MAX = 25;
+  // Per size (index 1 to 25): error-correction codewords in each block, and the number of blocks.
+  const QR_L_ECC = [0, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26];
+  const QR_L_BLOCKS = [0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12];
+  const QR_M_ECC = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28];
+  const QR_M_BLOCKS = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21];
+
+  // How many squares of a code of this size are free to carry data and error correction.
+  function qrRawModules(ver) {
+    let n = (16 * ver + 128) * ver + 64;
+    if (ver >= 2) {
+      const a = Math.floor(ver / 7) + 2;
+      n -= (25 * a - 10) * a - 55;
+      if (ver >= 7) n -= 36;
+    }
+    return n;
+  }
+  const qrDataCodewords = (ver, medium) => Math.floor(qrRawModules(ver) / 8)
+    - (medium ? QR_M_ECC : QR_L_ECC)[ver] * (medium ? QR_M_BLOCKS : QR_L_BLOCKS)[ver];
+  const qrFits = (count, ver, medium) => 4 + (ver < 10 ? 8 : 16) + count * 8 <= qrDataCodewords(ver, medium) * 8;
+
+  // The arithmetic behind the error correction (Reed-Solomon over a field of 256 values).
+  function qrMul(x, y) {
+    let z = 0;
+    for (let i = 7; i >= 0; i--) {
+      z = (z << 1) ^ ((z >>> 7) * 0x11D);
+      z ^= ((y >>> i) & 1) * x;
+    }
+    return z;
+  }
+  function qrDivisor(degree) {
+    const d = new Array(degree).fill(0);
+    d[degree - 1] = 1;
+    let root = 1;
+    for (let i = 0; i < degree; i++) {
+      for (let j = 0; j < degree; j++) {
+        d[j] = qrMul(d[j], root);
+        if (j + 1 < degree) d[j] ^= d[j + 1];
+      }
+      root = qrMul(root, 2);
+    }
+    return d;
+  }
+  function qrRemainder(data, divisor) {
+    const r = divisor.map(() => 0);
+    for (const b of data) {
+      const factor = b ^ r.shift();
+      r.push(0);
+      for (let i = 0; i < divisor.length; i++) r[i] ^= qrMul(divisor[i], factor);
+    }
+    return r;
+  }
+
+  // The full run of codewords for the grid: the text, padding, then error correction,
+  // cut into blocks and woven together the way the standard asks.
+  function qrCodewords(bytes, ver, medium) {
+    const capacity = qrDataCodewords(ver, medium);
+    const bits = [];
+    const put = (value, len) => { for (let i = len - 1; i >= 0; i--) bits.push((value >>> i) & 1); };
+    put(4, 4); // "plain bytes follow"
+    put(bytes.length, ver < 10 ? 8 : 16);
+    for (const b of bytes) put(b, 8);
+    put(0, Math.min(4, capacity * 8 - bits.length));
+    put(0, (8 - (bits.length % 8)) % 8);
+    for (let pad = 0xEC; bits.length < capacity * 8; pad ^= 0xEC ^ 0x11) put(pad, 8);
+    const data = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let b = 0;
+      for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+      data.push(b);
+    }
+    const blocks = (medium ? QR_M_BLOCKS : QR_L_BLOCKS)[ver];
+    const eccLen = (medium ? QR_M_ECC : QR_L_ECC)[ver];
+    const raw = Math.floor(qrRawModules(ver) / 8);
+    const shortBlocks = blocks - (raw % blocks);
+    const shortLen = Math.floor(raw / blocks) - eccLen; // data codewords in a short block; long ones hold one more
+    const divisor = qrDivisor(eccLen);
+    const parts = [];
+    for (let i = 0, k = 0; i < blocks; i++) {
+      const d = data.slice(k, k + shortLen + (i < shortBlocks ? 0 : 1));
+      k += d.length;
+      parts.push({ d, e: qrRemainder(d, divisor) });
+    }
+    const out = [];
+    for (let i = 0; i <= shortLen; i++) for (const p of parts) if (i < p.d.length) out.push(p.d[i]);
+    for (let i = 0; i < eccLen; i++) for (const p of parts) out.push(p.e[i]);
+    return out;
+  }
+
+  const QR_MASKS = [
+    (x, y) => (x + y) % 2 === 0,
+    (x, y) => y % 2 === 0,
+    (x, y) => x % 3 === 0,
+    (x, y) => (x + y) % 3 === 0,
+    (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0,
+    (x, y) => ((x * y) % 2) + ((x * y) % 3) === 0,
+    (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0,
+    (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+  ];
+
+  // Returns the grid as rows of true/false, or null if the text is too long for a code.
+  function qrMatrix(text) {
+    const bytes = Array.from(new TextEncoder().encode(text));
+    let ver = 1;
+    while (ver <= QR_MAX && !qrFits(bytes.length, ver, false)) ver++;
+    if (ver > QR_MAX) return null;
+    const medium = qrFits(bytes.length, ver, true); // the stronger level whenever it costs no extra size
+    const size = ver * 4 + 17;
+    const dark = Array.from({ length: size }, () => new Array(size).fill(false));
+    const fixed = Array.from({ length: size }, () => new Array(size).fill(false)); // squares that are not data
+    const set = (x, y, on) => { dark[y][x] = on; fixed[y][x] = true; };
+
+    // The dotted timing lines.
+    for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+    // The three big corner squares, each with a light border.
+    for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]]) {
+      for (let dy = -4; dy <= 4; dy++) {
+        for (let dx = -4; dx <= 4; dx++) {
+          const x = cx + dx;
+          const y = cy + dy;
+          const ring = Math.max(Math.abs(dx), Math.abs(dy));
+          if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, ring !== 2 && ring !== 4);
+        }
+      }
+    }
+    // The small alignment squares.
+    const align = [];
+    if (ver > 1) {
+      const count = Math.floor(ver / 7) + 2;
+      const step = Math.ceil((ver * 4 + 4) / (count * 2 - 2)) * 2;
+      for (let pos = size - 7; align.length < count - 1; pos -= step) align.unshift(pos);
+      align.unshift(6);
+    }
+    const last = align.length - 1;
+    align.forEach((cy, i) => align.forEach((cx, j) => {
+      if ((i === 0 && j === 0) || (i === 0 && j === last) || (i === last && j === 0)) return; // a corner square is there
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) set(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+      }
+    }));
+    // The size number, on the larger sizes.
+    if (ver >= 7) {
+      let rem = ver;
+      for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1F25);
+      const info = (ver << 12) | rem;
+      for (let i = 0; i < 18; i++) {
+        const on = ((info >>> i) & 1) !== 0;
+        const a = size - 11 + (i % 3);
+        const b = Math.floor(i / 3);
+        set(a, b, on);
+        set(b, a, on);
+      }
+    }
+    // The squares that say which error-correction level and which mask pattern are in use.
+    const drawFormat = (mask) => {
+      const data = ((medium ? 0 : 1) << 3) | mask;
+      let rem = data;
+      for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+      const info = ((data << 10) | rem) ^ 0x5412;
+      const bit = (i) => ((info >>> i) & 1) !== 0;
+      for (let i = 0; i <= 5; i++) set(8, i, bit(i));
+      set(8, 7, bit(6));
+      set(8, 8, bit(7));
+      set(7, 8, bit(8));
+      for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+      for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(i));
+      for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(i));
+      set(8, size - 8, true);
+    };
+    drawFormat(0); // marks those squares as taken before the data goes in
+
+    // The data snakes up and down in two-square-wide columns from the right-hand side.
+    const words = qrCodewords(bytes, ver, medium);
+    let n = 0;
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < size; vert++) {
+        for (let j = 0; j < 2; j++) {
+          const x = right - j;
+          const upward = ((right + 1) & 2) === 0;
+          const y = upward ? size - 1 - vert : vert;
+          if (!fixed[y][x] && n < words.length * 8) {
+            dark[y][x] = ((words[n >>> 3] >>> (7 - (n & 7))) & 1) !== 0;
+            n++;
+          }
+        }
+      }
+    }
+
+    // A mask pattern flips some data squares so the code has no large blank or solid areas.
+    // All eight are tried and the one that reads most easily is kept.
+    const flip = (mask) => {
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) if (!fixed[y][x] && QR_MASKS[mask](x, y)) dark[y][x] = !dark[y][x];
+      }
+    };
+    const penalty = () => {
+      let p = 0;
+      let count = 0;
+      const lines = [];
+      for (let y = 0; y < size; y++) lines.push(dark[y].map((v) => (v ? '1' : '0')).join(''));
+      for (let x = 0; x < size; x++) lines.push(dark.map((row) => (row[x] ? '1' : '0')).join(''));
+      for (const line of lines) {
+        for (const run of line.match(/0{5,}|1{5,}/g) || []) p += run.length - 2;
+        for (let i = 0; i + 11 <= size; i++) {
+          const part = line.substr(i, 11);
+          if (part === '10111010000' || part === '00001011101') p += 40;
+        }
+      }
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          if (dark[y][x]) count++;
+          if (x + 1 < size && y + 1 < size && dark[y][x] === dark[y][x + 1] && dark[y][x] === dark[y + 1][x] && dark[y][x] === dark[y + 1][x + 1]) p += 3;
+        }
+      }
+      return p + Math.floor(Math.abs(count * 20 - size * size * 10) / (size * size)) * 10;
+    };
+    let best = 0;
+    let lowest = Infinity;
+    for (let mask = 0; mask < 8; mask++) {
+      flip(mask);
+      drawFormat(mask);
+      const p = penalty();
+      if (p < lowest) { lowest = p; best = mask; }
+      flip(mask); // flipping twice puts it back
+    }
+    flip(best);
+    drawFormat(best);
+    return dark;
+  }
+
+  // Draws a grid as a sharp black-on-white picture with the blank margin a scanner needs.
+  function qrPicture(grid) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const margin = 4;
+    const size = grid.length + margin * 2;
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+    svg.setAttribute('shape-rendering', 'crispEdges');
+    svg.setAttribute('aria-hidden', 'true');
+    const back = document.createElementNS(ns, 'rect');
+    back.setAttribute('width', size);
+    back.setAttribute('height', size);
+    back.setAttribute('fill', '#fff');
+    let d = '';
+    grid.forEach((row, y) => {
+      for (let x = 0; x < row.length; x++) {
+        if (!row[x]) continue;
+        let len = 1;
+        while (x + len < row.length && row[x + len]) len++;
+        d += `M${x + margin} ${y + margin}h${len}v1h-${len}z`;
+        x += len;
+      }
+    });
+    const squares = document.createElementNS(ns, 'path');
+    squares.setAttribute('d', d);
+    squares.setAttribute('fill', '#000');
+    svg.append(back, squares);
+    return svg;
+  }
+
+  // ---------- Invites ----------
+  //
+  // An invite is this app's own web address followed by "#invite=" and the relay address
+  // and passcode packed into letters and digits. It is only ever shown on screen as a QR
+  // code: the app does not send it anywhere. A browser keeps the part after "#" to itself,
+  // so opening an invite as a link does not hand the passcode to the site either.
+
+  const INVITE_MARK = '#invite=';
+  const relayAddressOk = (url) => /^https:\/\/\S+$/i.test(url) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\S*$/i.test(url);
+
+  function inviteLink() {
+    const r = getRelay();
+    if (!r.url || !r.key) return '';
+    const bytes = new TextEncoder().encode(r.url.replace(/^https:\/\//i, '') + '\n' + r.key);
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    const packed = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return window.location.origin + window.location.pathname.replace(/[^/]*$/, '') + INVITE_MARK + packed;
+  }
+
+  // Reads an invite out of scanned or linked text. Gives { url, key }, or null if it is not one.
+  function parseInvite(text) {
+    const whole = String(text || '');
+    const at = whole.indexOf(INVITE_MARK);
+    if (at < 0) return null;
+    const code = whole.slice(at + INVITE_MARK.length).trim();
+    if (!/^[A-Za-z0-9_-]{4,1200}$/.test(code)) return null;
+    let plain;
+    try {
+      const bin = atob(code.replace(/-/g, '+').replace(/_/g, '/'));
+      plain = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+    } catch (err) {
+      return null;
+    }
+    const cut = plain.indexOf('\n');
+    if (cut < 1) return null;
+    let url = plain.slice(0, cut).replace(/\/+$/, '');
+    const key = plain.slice(cut + 1);
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = 'https://' + url;
+    if (url.length > 200 || key.length > 200 || !relayAddressOk(url) || !/^[\x21-\x7e]+$/.test(key)) return null;
+    try { if (!new URL(url).host) return null; } catch (err) { return null; }
+    return { url, key };
+  }
+
+  function openInvite() {
+    if (!sync.on) return;
+    const link = inviteLink();
+    const grid = link ? qrMatrix(link) : null;
+    if (!grid) {
+      setShareNote(link
+        ? 'The relay address and passcode are too long to fit in a code. Type them in on the other phone instead.'
+        : 'Enter the relay address and passcode under Kroger aisle lookup first.');
+      return;
+    }
+    $('#invite-code').replaceChildren(qrPicture(grid));
+    $('#invite-dialog').showModal();
+  }
+
+  // The code holds the passcode, so it is taken off the page as soon as the invite is closed.
+  function closeInvite() {
+    $('#invite-code').replaceChildren();
+    if ($('#invite-dialog').open) $('#invite-dialog').close();
+  }
+
+  // Sets this phone up from an invite, then offers to join the shared list.
+  let inviteBusy = false;
+  async function useInvite(inv) {
+    if (inviteBusy) return;
+    if (sync.on) {
+      toast('Sharing is already on here, so the invite was not used.');
+      return;
+    }
+    inviteBusy = true;
+    try {
+      const cur = getRelay();
+      if (cur.url !== inv.url || cur.key !== inv.key) {
+        const ok = await confirmDialog('Use this invite?',
+          (cur.url || cur.key ? 'It replaces the relay address and passcode already entered on this phone. ' : '')
+          + `It connects this phone to the relay at ${new URL(inv.url).host}, then offers to join the shared list.`, 'Use invite');
+        if (!ok) return;
+      }
+      tab = 'setup';
+      relayNote = false;
+      render();
+      $('#share-title').scrollIntoView({ block: 'start' });
+      setShareNote('Checking the invite...');
+      try {
+        await relay('/share', null, inv);
+      } catch (err) {
+        setShareNote('The invite was not used. ' + (err.status === 404
+          ? 'The relay is an older version that cannot share yet.'
+          : err.message));
+        return;
+      }
+      try {
+        localStorage.setItem(RELAY_KEY, JSON.stringify({ url: inv.url, key: inv.key }));
+      } catch (err) {
+        setShareNote('The invite could not be saved on this phone.');
+        return;
+      }
+      lookupWarned = false;
+      shareNote = '';
+      render();
+      await shareOn();
+    } finally {
+      inviteBusy = false;
+    }
+  }
+
+  // An invite opened as a link, which is what the iPhone Camera does with the code.
+  function takeInviteLink() {
+    if (!window.location.hash.startsWith(INVITE_MARK)) return;
+    const inv = parseInvite(window.location.hash);
+    // The passcode comes out of the address bar straight away.
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch (err) {
+      window.location.hash = '';
+    }
+    if (!inv) {
+      toast('That invite could not be read. Scan the code again.');
+      return;
+    }
+    if (sync.on || navigator.standalone !== false) {
+      useInvite(inv);
+      return;
+    }
+    // An iPhone or iPad showing the app in Safari rather than from the Home Screen, which keeps separate data.
+    choiceDialog('Open Kitchen from the Home Screen',
+      'On an iPhone, Kitchen is meant to run from the Home Screen. If it is not there yet, tap the Share button and choose Add to Home Screen. Then open Kitchen from the Home Screen, go to Setup, tap Scan invite under Sharing, and scan the code again.',
+      [['here', 'Use it in Safari instead', 'Sets up sharing in this Safari tab. Safari can clear the app\u2019s data if it goes unused for a week.']],
+      'Close').then((answer) => { if (answer === 'here') useInvite(inv); });
+  }
+
+  // The camera screen that reads an invite code off another phone.
+  const join = { open: false, stream: null, timer: 0, busy: false, canvas: null, ctx: null, read: null };
+  function setJoinStatus(text) {
+    $('#join-status').textContent = text;
+  }
+  function joinProblem(err) {
+    const n = err && err.name;
+    const tail = ' You can also type the relay address and passcode in at the top of Setup.';
+    if (n === 'NotAllowedError' || n === 'SecurityError') return 'Camera access was refused. Allow the camera for this site in Safari\u2019s settings.' + tail;
+    if (n === 'NotFoundError' || n === 'OverconstrainedError' || (err && err.message === 'nocamera')) return 'No camera is available here.' + tail;
+    return 'The camera could not start. Close this and try again.' + tail;
+  }
+  function joinStop() {
+    if (join.stream) join.stream.getTracks().forEach((t) => t.stop());
+    join.stream = null;
+    $('#join-video').srcObject = null;
+  }
+  async function joinCamera() {
+    joinStop();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('nocamera');
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    });
+    if (!join.open || document.hidden) { stream.getTracks().forEach((t) => t.stop()); return; }
+    join.stream = stream;
+    const v = $('#join-video');
+    v.srcObject = stream;
+    try { await v.play(); } catch (err) { /* the autoplay attribute covers it */ }
+  }
+  async function openJoin() {
+    if (sync.on) return;
+    join.open = true;
+    join.read = null;
+    setJoinStatus('Starting the camera...');
+    $('#join-dialog').showModal();
+    const reader = loadReader();
+    reader.catch(() => {});
+    try {
+      await joinCamera();
+    } catch (err) {
+      if (join.open) setJoinStatus(joinProblem(err));
+      return;
+    }
+    try {
+      join.read = (await reader).qr;
+    } catch (err) {
+      if (join.open) setJoinStatus('The code reader could not load. Check your connection, close this and try again.');
+      return;
+    }
+    if (!join.open) return;
+    setJoinStatus('Point the camera at the invite code on the other phone.');
+    clearTimeout(join.timer);
+    joinTick();
+  }
+  // Looks at the middle square of the camera picture several times a second.
+  async function joinTick() {
+    if (!join.open) return;
+    const v = $('#join-video');
+    let inv = null;
+    if (!join.busy && join.stream && join.read && v.readyState >= 2 && v.videoWidth) {
+      join.busy = true;
+      try {
+        if (!join.canvas) {
+          join.canvas = document.createElement('canvas');
+          join.ctx = join.canvas.getContext('2d', { willReadFrequently: true });
+        }
+        const side = Math.min(v.videoWidth, v.videoHeight);
+        const px = Math.max(1, Math.min(900, side));
+        join.canvas.width = px;
+        join.canvas.height = px;
+        join.ctx.drawImage(v, (v.videoWidth - side) / 2, (v.videoHeight - side) / 2, side, side, 0, 0, px, px);
+        const found = await join.read(join.ctx.getImageData(0, 0, px, px));
+        if (found.length && join.open) {
+          inv = parseInvite(found[0].text);
+          if (!inv) setJoinStatus('That code is not a Kitchen invite. On the other phone, open Setup and tap Invite someone.');
+        }
+      } catch (err) { /* a bad frame: the next one will do */ }
+      join.busy = false;
+    }
+    if (inv && join.open) {
+      $('#join-dialog').close();
+      useInvite(inv);
+      return;
+    }
+    if (join.open) join.timer = setTimeout(joinTick, 160);
   }
 
   // ---------- Drawing ----------
@@ -2638,7 +3132,7 @@
   }
 
   // Offers a few named choices. Resolves with the chosen one's key, or null if closed.
-  function choiceDialog(title, text, options) {
+  function choiceDialog(title, text, options, closeLabel) {
     return new Promise((resolve) => {
       const d = $('#choice-dialog');
       let answer = null;
@@ -2647,6 +3141,7 @@
       $('#choice-list').replaceChildren(...options.map(([key, label, note]) => el('button', { class: 'btn option', type: 'button', onclick: () => { answer = key; d.close(); } },
         el('span', { text: label }),
         el('small', { text: note }))));
+      $('#choice-cancel').textContent = closeLabel || 'Cancel';
       $('#choice-cancel').onclick = () => d.close();
       d.addEventListener('close', () => resolve(answer), { once: true });
       d.showModal();
@@ -3440,6 +3935,23 @@
   $('#share-sync').addEventListener('click', shareSync);
   $('#share-off').addEventListener('click', shareOff);
   $('#share-back').addEventListener('click', shareBack);
+  $('#share-invite').addEventListener('click', openInvite);
+  $('#share-scan').addEventListener('click', openJoin);
+  $('#invite-close').addEventListener('click', closeInvite);
+  $('#invite-dialog').addEventListener('close', closeInvite); // closed some other way, such as the Escape key
+  $('#join-close').addEventListener('click', () => $('#join-dialog').close());
+  $('#join-dialog').addEventListener('close', () => {
+    join.open = false;
+    clearTimeout(join.timer);
+    joinStop();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) closeInvite();
+    if (!join.open) return;
+    if (document.hidden) joinStop();
+    else if (!join.stream) joinCamera().catch((err) => setJoinStatus(joinProblem(err)));
+  });
+  window.addEventListener('hashchange', takeInviteLink);
   $('#share-chip').addEventListener('click', () => {
     tab = 'setup';
     render();
@@ -3476,5 +3988,6 @@
   render();
   fillBrands();
   if (sync.on) syncNow();
+  takeInviteLink();
   if (loadProblem) toast('Saved data could not be read, so the app started empty. Restore a backup under Setup.');
 })();

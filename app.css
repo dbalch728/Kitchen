@@ -741,3 +741,10 @@ dialog .keep-bar { margin-top: 0; }
 .item-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .item-head h2 { flex: 1; min-width: 0; }
 .row-sub .brand { flex-basis: 100%; overflow-wrap: anywhere; }
+
+/* ---------- Invites ---------- */
+
+.invite-code { width: min(100%, 264px); margin: 0 auto; border-radius: 10px; overflow: hidden; background: #fff; line-height: 0; }
+.invite-code svg { display: block; width: 100%; height: auto; }
+.steps { display: grid; gap: 4px; margin: 0; padding-left: 22px; font-size: 15px; }
+.scan-view.square { aspect-ratio: 1; }
