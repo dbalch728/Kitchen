@@ -68,9 +68,31 @@ button:disabled { opacity: 0.35; cursor: default; }
   background: var(--bg);
   padding: calc(env(safe-area-inset-top) + 10px) 16px 8px;
 }
-.topbar h1 {
+.topbar-in {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin: 0 auto;
   max-width: 608px;
+}
+.share-chip {
+  flex: none;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.share-chip.warn { background: var(--warn-soft); color: var(--warn); }
+.share-chip[hidden] { display: none; }
+.topbar h1 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
   font-size: 26px;
   line-height: 1.2;
   font-weight: 700;

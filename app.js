@@ -1,9 +1,13 @@
 'use strict';
 (() => {
-  const APP_VERSION = '1.8.0';
+  const APP_VERSION = '2.0.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
+  const BEFORE_KEY = 'kitchen.before-sharing.v1'; // this phone's data from just before sharing was last turned on
+  const SYNC_EVERY = 15000; // while the app is open, how often it asks for the other phones' changes
+  const SYNC_SOON = 500; // a change made here is sent this long after the last one
+  const SYNC_CHUNK = 150; // records sent per request, kept small so a weak signal can still get them through
   const PAST_SORTS = ['out', 'category', 'aisle', 'recent']; // the orders the Past items sheet offers
 
   const LOCATIONS = [
@@ -98,6 +102,7 @@
   const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const sameText = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
   function toISO(d) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -295,23 +300,139 @@
     return out;
   }
 
+  // ----- Sharing: the data as records -----
+  //
+  // For sharing, the data is cut into small named records, so that two phones changing
+  // different things never overwrite each other. An item is three records: what it is
+  // ("i:"), its place on the grocery list ("l:") and its stock at home ("k:"). The others
+  // are store areas ("s:") and their order ("o:"), categories ("c:"), what Kroger's area
+  // names map to ("m:", "a:") and the settings both phones use ("g:"). Settings that
+  // belong to one phone (last backup, Past items order) are not shared.
+
+  const ITEM_INFO = ['name', 'brand', 'categoryId', 'stopId', 'stopSource', 'kroger', 'choices', 'looked', 'codes'];
+  const ITEM_LIST = ['onList', 'listQty', 'inCart', 'auto'];
+  const ITEM_STOCK = ['tracked', 'location', 'qty', 'unit', 'min', 'asked', 'expiry', 'bought', 'buys'];
+  const SEED_ORDER = new Map(CATEGORY_SEED.map((c, i) => [c.id, i]));
+  const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
+  const plainObj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+
+  function toMap(s) {
+    const m = {};
+    m['g:days'] = s.settings.expiringDays;
+    m['g:store'] = { id: s.settings.storeId, name: s.settings.storeName };
+    m['g:flip'] = s.settings.flipSides;
+    m['o:stops'] = s.stops.map((x) => x.id);
+    for (const st of s.stops) m['s:' + st.id] = { name: st.name, placed: st.placed };
+    for (const c of s.categories) m['c:' + c.id] = { name: c.name, stopId: c.stopId };
+    for (const [k, v] of Object.entries(s.areaMap)) m['m:' + k] = v;
+    for (const [k, v] of Object.entries(s.aliases)) m['a:' + k] = v;
+    for (const it of s.items) {
+      m['i:' + it.id] = pick(it, ITEM_INFO);
+      m['l:' + it.id] = pick(it, ITEM_LIST);
+      m['k:' + it.id] = pick(it, ITEM_STOCK);
+    }
+    return m;
+  }
+
+  function textMap(m) {
+    const out = {};
+    for (const k of Object.keys(m)) out[k] = JSON.stringify(m[k]);
+    return out;
+  }
+
+  // Builds the app's data back out of records. Every phone puts things in the same order,
+  // so the same records always give the same result. "own" holds this phone's own settings.
+  function fromMap(t, own) {
+    const ids = (p) => Object.keys(t).filter((k) => k.startsWith(p)).map((k) => k.slice(p.length));
+    const byText = (p) => (a, b) => String(plainObj(t[p + a]).name || '').localeCompare(String(plainObj(t[p + b]).name || ''), 'en', { sensitivity: 'base' })
+      || (a < b ? -1 : a > b ? 1 : 0);
+    const store = plainObj(t['g:store']);
+    const raw = {
+      settings: Object.assign({}, own, { expiringDays: t['g:days'], storeId: store.id, storeName: store.name, flipSides: t['g:flip'] }),
+      stops: [],
+      areaMap: {},
+      aliases: {},
+      categories: [],
+      items: [],
+    };
+    // Areas in the saved walking order; any the order does not mention go at the end.
+    const stopIds = ids('s:');
+    const left = new Set(stopIds);
+    const listed = [];
+    for (const id of Array.isArray(t['o:stops']) ? t['o:stops'] : []) {
+      if (left.delete(id)) listed.push(id);
+    }
+    for (const id of listed.concat(stopIds.filter((x) => left.has(x)).sort(byText('s:')))) {
+      raw.stops.push(Object.assign({}, plainObj(t['s:' + id]), { id }));
+    }
+    const seedRank = (id) => (SEED_ORDER.has(id) ? SEED_ORDER.get(id) : 999);
+    for (const id of ids('c:').sort((a, b) => seedRank(a) - seedRank(b) || byText('c:')(a, b))) {
+      raw.categories.push(Object.assign({}, plainObj(t['c:' + id]), { id }));
+    }
+    for (const k of ids('m:')) raw.areaMap[k] = t['m:' + k];
+    for (const k of ids('a:')) raw.aliases[k] = t['a:' + k];
+    for (const id of ids('i:').sort()) {
+      raw.items.push(Object.assign({}, plainObj(t['k:' + id]), plainObj(t['l:' + id]), plainObj(t['i:' + id]), { id }));
+    }
+    return normalize(raw);
+  }
+
+  // What this phone needs to remember about sharing. Saved together with the data.
+  const offSync = (note = '') => ({ on: false, note });
+  function cleanSync(raw) {
+    if (!raw || typeof raw !== 'object') return offSync();
+    if (!raw.on) return offSync(str(raw.note, 240));
+    if (typeof raw.epoch !== 'string' || !raw.epoch || typeof raw.dev !== 'string' || !raw.dev) {
+      return offSync('Sharing was turned off on this phone because its saved details could not be read. Turn it on again to rejoin.');
+    }
+    const whole = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
+    return {
+      on: true,
+      note: '',
+      epoch: raw.epoch, // names the shared copy this phone joined
+      dev: raw.dev, // names this phone
+      since: whole(raw.since), // how far through the other phones' changes this phone has read
+      hi: whole(raw.hi), // the latest change time seen anywhere
+      ts: plainObj(raw.ts), // record -> when it last changed
+      dirty: plainObj(raw.dirty), // records changed here and not yet sent
+      truth: plainObj(raw.truth), // record -> its contents
+      last: typeof raw.last === 'string' ? raw.last : '',
+    };
+  }
+
+  let sync = offSync();
+  let view = {}; // each record as text, as it stood when the data was last saved or received
+  let remoteCount = 0; // counts records taken in from other phones since the app was opened
+  const remoteAt = new Map(); // record -> that count when it last arrived, so Undo can leave it alone
+
   let loadProblem = false;
   function load() {
     let raw = null;
+    sync = offSync();
+    view = {};
     try {
       raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) return normalize(JSON.parse(raw));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const s = normalize(parsed);
+        sync = cleanSync(parsed.sync);
+        if (sync.on) view = textMap(toMap(s));
+        return s;
+      }
     } catch (err) {
       // Keep a copy of anything unreadable so a later save cannot destroy it.
       try { if (raw) localStorage.setItem(STORAGE_KEY + '.unreadable', raw); } catch (e) { /* ignore */ }
       loadProblem = !!raw;
+      sync = offSync();
+      view = {};
     }
     return defaultState();
   }
 
   function save() {
+    if (sync.on) noteLocal();
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(sync.on || sync.note ? Object.assign({}, state, { sync }) : state));
       return true;
     } catch (err) {
       toast('Could not save on this device. Check that website storage is allowed.');
@@ -324,9 +445,22 @@
   let stockFilter = 'all';
   let stockSearch = '';
 
-  const snapshot = () => JSON.stringify(state);
+  // A snapshot for Undo. It notes which shared copy it belongs to and how many records
+  // had come in from other phones when it was taken.
+  const snapshot = () => JSON.stringify(Object.assign({}, state, { mark: remoteCount, share: sync.on ? sync.epoch : '' }));
   function restore(snap) {
-    try { state = normalize(JSON.parse(snap)); } catch (err) { return; }
+    let next;
+    try {
+      const raw = JSON.parse(snap);
+      if ((raw.share || '') !== (sync.on ? sync.epoch : '')) {
+        toast('That can no longer be undone, because sharing was switched on or off since.');
+        return;
+      }
+      next = normalize(raw);
+      // Undo reverses what was done on this phone. What another phone changed since then stays.
+      if (sync.on && remoteCount > (raw.mark || 0)) next = keepRemote(next, raw.mark || 0);
+    } catch (err) { return; }
+    state = next;
     save();
     render();
   }
@@ -589,7 +723,7 @@
     return e;
   }
 
-  async function relay(path, params, override) {
+  async function relay(path, params, override, body, keepalive) {
     const r = override || getRelay();
     if (!r.url || !r.key) throw relayError('setup', 'The Kroger lookup is not set up yet.');
     let target;
@@ -603,7 +737,15 @@
     const timer = setTimeout(() => ctrl.abort(), 15000);
     let res;
     try {
-      res = await fetch(target, { headers: { 'x-app-key': r.key }, signal: ctrl.signal, cache: 'no-store' });
+      const init = { headers: { 'x-app-key': r.key }, signal: ctrl.signal, cache: 'no-store' };
+      if (body) {
+        init.method = 'POST';
+        init.headers['content-type'] = 'application/json';
+        init.body = JSON.stringify(body);
+        // Lets a small request finish even when the app is closed straight afterwards.
+        if (keepalive && init.body.length < 20000) init.keepalive = true;
+      }
+      res = await fetch(target, init);
     } catch (err) {
       throw relayError('network', 'Could not reach the relay. Check the address and your connection.');
     } finally {
@@ -612,7 +754,12 @@
     let data = null;
     try { data = await res.json(); } catch (err) { /* not JSON */ }
     if (res.status === 401) throw relayError('key', 'The relay did not accept the passcode.');
-    if (!res.ok || !data) throw relayError('server', (data && typeof data.error === 'string' && data.error.slice(0, 160)) || `The relay answered with an error (${res.status}).`);
+    if (!res.ok || !data) {
+      const e = relayError(data && (data.code === 'epoch' || data.code === 'nodb') ? data.code : 'server',
+        (data && typeof data.error === 'string' && data.error.slice(0, 160)) || `The relay answered with an error (${res.status}).`);
+      e.status = res.status;
+      throw e;
+    }
     return data;
   }
 
@@ -1287,6 +1434,481 @@
   const itemPicture = (it, cls, place = '') => (it && it.codes.length ? picture(place + it.id, picIds(it.codes[0]), cls) : null);
   const putPicture = (sel, pic) => $(sel).replaceChildren(...(pic ? [pic] : []));
 
+  // ---------- Sharing ----------
+  //
+  // With sharing on, the phone keeps every shared record ("sync.truth") with the time it
+  // last changed. A change made here is stamped with the time and sent to the relay; the
+  // relay keeps the later of two changes to the same record and hands each phone what the
+  // others changed. What is on screen is always worked out from the records, so two phones
+  // holding the same records show the same thing.
+
+  let syncBusy = false;
+  let syncAgain = false;
+  let syncTimer = 0;
+  let syncGen = 0; // goes up when sharing is switched or the data is swapped, so an answer already on its way is dropped
+  let syncProblem = ''; // why the last try failed, or ''
+  let syncWarned = false;
+  let shareNote = ''; // a message from the Sharing buttons, shown in place of the usual status
+  let renderLater = false;
+
+  const relayReady = () => { const r = getRelay(); return !!(r.url && r.key); };
+  const undoShowing = () => !$('#toast').hidden && !!$('#toast .toast-undo');
+  const ownSettings = (s = state) => ({ lastExport: s.settings.lastExport, pastSort: s.settings.pastSort, brandsFilled: s.settings.brandsFilled });
+
+  // Times only ever go up, even if this phone's clock is behind one it has heard from.
+  function stamp() {
+    sync.hi = Math.max(Date.now(), sync.hi + 1);
+    return sync.hi;
+  }
+
+  // Finds what changed on this phone since the last save and marks those records to be sent.
+  function noteLocal() {
+    const text = textMap(toMap(state));
+    let at = 0;
+    const mark = (k) => {
+      if (!at) at = stamp();
+      sync.ts[k] = at;
+      sync.dirty[k] = 1;
+    };
+    for (const k of Object.keys(text)) {
+      if (view[k] !== text[k]) { sync.truth[k] = JSON.parse(text[k]); mark(k); }
+    }
+    for (const k of Object.keys(view)) {
+      if (!has(text, k)) { delete sync.truth[k]; mark(k); }
+    }
+    view = text;
+    if (at) sendSoon();
+  }
+
+  // Takes in records from other phones. Returns true when anything changed.
+  function receive(rows) {
+    noteLocal(); // anything changed here but not yet saved counts as this phone's change first
+    let changed = false;
+    for (const row of rows) {
+      if (!Array.isArray(row) || typeof row[0] !== 'string' || !/^[a-z]:./.test(row[0]) || !Number.isSafeInteger(row[1])) continue;
+      const [k, ts, text] = row;
+      if (ts < (sync.ts[k] || 0)) continue; // this phone changed it later, so its version stays
+      let value;
+      if (text != null) {
+        try { value = JSON.parse(text); } catch (err) { continue; }
+      }
+      if (ts > sync.hi) sync.hi = ts;
+      sync.ts[k] = ts;
+      delete sync.dirty[k];
+      if (text == null) delete sync.truth[k];
+      else sync.truth[k] = value;
+      remoteAt.set(k, ++remoteCount);
+      changed = true;
+    }
+    return changed;
+  }
+
+  // Swaps in data rebuilt from the records, keeping the same objects where it can so that
+  // anything half-done elsewhere in the app still points at live data.
+  function adopt(next) {
+    const reuse = (old, list) => {
+      const by = new Map(old.map((x) => [x.id, x]));
+      return list.map((n) => (by.has(n.id) ? Object.assign(by.get(n.id), n) : n));
+    };
+    Object.assign(state.settings, next.settings);
+    state.stops = reuse(state.stops, next.stops);
+    state.categories = reuse(state.categories, next.categories);
+    state.items = reuse(state.items, next.items);
+    state.areaMap = next.areaMap;
+    state.aliases = next.aliases;
+    view = textMap(toMap(state));
+  }
+
+  // For Undo: an older copy of the data, but with every record another phone has changed
+  // since then left the way it is now.
+  function keepRemote(next, mark) {
+    const m = toMap(next);
+    const cur = toMap(state);
+    for (const [k, n] of remoteAt) {
+      if (n <= mark) continue;
+      if (has(cur, k)) m[k] = cur[k];
+      else delete m[k];
+    }
+    return fromMap(m, ownSettings(next));
+  }
+
+  // Folds one item into another with the same name, keeping whatever the kept one lacks.
+  function absorbItem(w, x) {
+    for (const c of x.codes) if (!w.codes.includes(c) && w.codes.length < 20) w.codes.push(c);
+    if (!w.brand) w.brand = x.brand;
+    if (!w.stopId && x.stopId) {
+      w.stopId = x.stopId;
+      w.stopSource = x.stopSource;
+      w.kroger = x.kroger;
+      w.choices = [];
+    }
+    if (!w.looked) w.looked = x.looked;
+    if (x.onList && !w.onList) {
+      w.onList = true;
+      w.listQty = x.listQty;
+      w.inCart = x.inCart;
+      w.auto = x.auto;
+    }
+    if (x.tracked && x.qty > 0 && (!w.tracked || w.qty <= 0)) {
+      w.tracked = true;
+      w.qty = x.qty;
+      w.unit = w.unit || x.unit;
+      w.expiry = x.expiry;
+      w.location = x.location;
+    }
+    if (!w.min && x.min) w.min = x.min;
+    w.asked = w.asked || x.asked;
+    if (x.bought > w.bought) w.bought = x.bought;
+    w.buys = Math.max(w.buys, x.buys);
+    syncLowStock(w);
+  }
+
+  // Two phones can each make an area, a category or an item with the same name before
+  // they hear from each other. Those are combined so every name is used once again. Both
+  // phones choose the same one to keep (one listed in "prefer", else the smaller id), so
+  // they arrive at the same answer. Returns true when anything was combined.
+  function foldShared(prefer = new Set()) {
+    let changed = false;
+    const groups = (list) => {
+      const by = new Map();
+      for (const x of list) {
+        const key = x.name.trim().toLowerCase();
+        if (!by.has(key)) by.set(key, []);
+        by.get(key).push(x);
+      }
+      return Array.from(by.values()).filter((g) => g.length > 1);
+    };
+    const first = (a, b) => (prefer.has(b.id) - prefer.has(a.id)) || (a.id < b.id ? -1 : 1);
+
+    for (const g of groups(state.stops)) {
+      const [winner, ...rest] = g.sort(first);
+      for (const x of rest) {
+        if (x.placed) winner.placed = true;
+        mergeStops(x.id, winner.id);
+        delete state.aliases[x.name.toLowerCase()]; // the name still belongs to an area, so no alias is needed
+        changed = true;
+      }
+    }
+    for (const g of groups(state.categories)) {
+      const [winner, ...rest] = g.sort((a, b) => ((b.id === 'other') - (a.id === 'other')) || (SEED_ORDER.has(b.id) - SEED_ORDER.has(a.id)) || first(a, b));
+      for (const x of rest) {
+        for (const it of state.items) if (it.categoryId === x.id) it.categoryId = winner.id;
+        if (!winner.stopId && x.stopId) winner.stopId = x.stopId;
+        state.categories = state.categories.filter((c) => c !== x);
+        changed = true;
+      }
+    }
+    for (const g of groups(state.items)) {
+      const [winner, ...rest] = g.sort(first);
+      for (const x of rest) {
+        absorbItem(winner, x);
+        state.items = state.items.filter((i) => i !== x);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function sendSoon() {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => syncNow(), SYNC_SOON);
+  }
+  // Areas and categories go first, so an item never arrives before the things it points at.
+  const SEND_ORDER = 'gscomailk';
+  const sendOrder = (a, b) => SEND_ORDER.indexOf(a[0]) - SEND_ORDER.indexOf(b[0]);
+
+  // One round trip with the relay: sends what changed here, takes in what changed elsewhere.
+  async function syncNow(opts = {}) {
+    if (!sync.on) return false;
+    if (syncBusy) { syncAgain = true; return false; }
+    clearTimeout(syncTimer);
+    syncBusy = true;
+    drawShare();
+    const gen = syncGen;
+    const mine = sync;
+    let ok = false;
+    try {
+      const got = [];
+      let since = mine.since;
+      let sentAny = false;
+      for (let round = 0; ; round++) {
+        if (round >= 100) throw relayError('server', 'Syncing did not finish. It will be tried again.');
+        const keys = Object.keys(mine.dirty).sort(sendOrder).slice(0, SYNC_CHUNK);
+        const changes = keys.map((k) => [k, mine.ts[k], has(mine.truth, k) ? JSON.stringify(mine.truth[k]) : null]);
+        const data = await relay('/sync', null, null, { epoch: mine.epoch, dev: mine.dev, since, changes }, opts.keepalive);
+        if (gen !== syncGen) return false;
+        if (!Array.isArray(data.changes) || !Number.isSafeInteger(data.seq)) throw relayError('server', 'The relay sent an answer the app could not read.');
+        // A record changed again while the request was away stays marked, and goes next time.
+        for (const [k, ts] of changes) if (mine.ts[k] === ts) delete mine.dirty[k];
+        if (changes.length) sentAny = true;
+        for (const row of data.changes) got.push(row);
+        since = data.seq;
+        if (!data.more && !Object.keys(mine.dirty).length) break;
+      }
+      const moved = since !== mine.since;
+      mine.since = since;
+      mine.last = new Date().toISOString();
+      const changed = receive(got);
+      if (changed) {
+        adopt(fromMap(mine.truth, ownSettings()));
+        foldShared();
+      }
+      syncProblem = '';
+      syncWarned = false;
+      ok = true;
+      if (changed || sentAny || moved) save();
+      if (changed) renderShared();
+    } catch (err) {
+      if (gen !== syncGen) return false;
+      if (err.code === 'epoch') {
+        leaveSharing('Sharing was turned off on this phone because the shared list was started over from another phone. Turn it on again to join the new one.');
+        toast('Sharing was turned off on this phone. See Setup.');
+        return false;
+      }
+      syncProblem = err.code === 'network' ? 'The relay could not be reached.'
+        : (err.code === 'setup' ? 'The relay address and passcode are missing.' : err.message);
+      if (!syncWarned && shareWaiting() && !undoShowing()) {
+        syncWarned = true;
+        toast('Not synced. Your changes are kept on this phone and sent when the connection is back.');
+      }
+    } finally {
+      syncBusy = false;
+      if (syncAgain) { syncAgain = false; sendSoon(); }
+      drawShare();
+    }
+    return ok;
+  }
+
+  // Redraws after another phone's change, but not in the middle of a choice on the Setup screen.
+  function renderShared() {
+    const a = document.activeElement;
+    if (a && a.matches('#view-setup select, #view-setup input') && !document.querySelector('dialog[open]')) {
+      renderLater = true;
+      return;
+    }
+    render();
+  }
+
+  // How many things changed here are still waiting to be sent (an item counts once).
+  const shareWaiting = () => (sync.on ? new Set(Object.keys(sync.dirty).map((k) => k.slice(2))).size : 0);
+
+  function drawShare() {
+    const chip = $('#share-chip');
+    chip.hidden = !sync.on;
+    chip.textContent = syncProblem ? 'Not synced' : 'Shared';
+    chip.className = 'share-chip' + (syncProblem ? ' warn' : '');
+    chip.dataset.busy = syncBusy ? '1' : '0';
+    chip.dataset.waiting = String(shareWaiting());
+    if (tab !== 'setup') return;
+    const n = shareWaiting();
+    const waitingText = n ? ` ${plural(n, 'change')} made here ${n === 1 ? 'is' : 'are'} waiting to be sent.` : '';
+    let text;
+    if (shareNote) text = shareNote;
+    else if (!sync.on) text = sync.note || 'Off. This phone keeps its own list.';
+    else if (syncProblem) text = `On, but not syncing right now. ${syncProblem}${waitingText}`;
+    else {
+      const at = sync.last ? new Date(sync.last) : null;
+      text = (at && !Number.isNaN(at.getTime())
+        ? `On. Last synced at ${at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}.`
+        : 'On. Not synced yet.') + waitingText;
+    }
+    $('#share-status').textContent = text;
+    $('#share-state').textContent = sync.on ? 'On' : 'Off';
+    $('#share-state').className = 'tag' + (sync.on ? (syncProblem ? ' warn' : ' info') : '');
+    $('#share-on').hidden = sync.on;
+    $('#share-sync').hidden = !sync.on;
+    $('#share-off').hidden = !sync.on;
+    const before = sync.on ? null : readBefore();
+    $('#share-back').hidden = !before;
+    if (before) {
+      $('#share-back').textContent = 'Put back this phone\u2019s data from before sharing ('
+        + new Date(before.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ')';
+    }
+  }
+  function setShareNote(text) {
+    shareNote = text;
+    drawShare();
+  }
+
+  // A copy of this phone's data from just before sharing was last turned on, in case it is wanted back.
+  let beforeCache; // not read yet while undefined
+  function readBefore() {
+    if (beforeCache !== undefined) return beforeCache;
+    beforeCache = null;
+    try {
+      const raw = JSON.parse(localStorage.getItem(BEFORE_KEY) || 'null');
+      if (raw && typeof raw.at === 'string' && !Number.isNaN(new Date(raw.at).getTime())) {
+        beforeCache = { at: raw.at, items: normalize(raw.data).items.length };
+      }
+    } catch (err) { /* treated as no copy */ }
+    return beforeCache;
+  }
+  function keepBefore() {
+    try { localStorage.setItem(BEFORE_KEY, JSON.stringify({ at: new Date().toISOString(), data: state })); } catch (err) { /* not fatal */ }
+    beforeCache = undefined;
+  }
+
+  async function shareOn() {
+    if (sync.on) return;
+    if (!relayReady()) {
+      setShareNote('Enter the relay address and passcode under Kroger aisle lookup first. Sharing uses the same relay.');
+      return;
+    }
+    const btn = $('#share-on');
+    btn.disabled = true;
+    setShareNote('Checking the relay...');
+    try {
+      let info;
+      try {
+        info = await relay('/share');
+      } catch (err) {
+        if (err.status === 404) throw relayError('server', 'The relay is an older version that cannot share yet. Update it in Cloudflare, then try again.');
+        throw err;
+      }
+      if (!info.db) throw relayError('nodb', 'The relay has no database attached yet. Add one in Cloudflare, then try again.');
+      const theirs = info.epoch && Number.isSafeInteger(info.items) ? info.items : 0;
+      const mine = state.items.length;
+      let mode = 'add';
+      if (!theirs) {
+        const ok = await confirmDialog('Share this phone\u2019s list?',
+          'This phone\u2019s list, inventory and store layout become the shared copy. Another phone joins by entering the same relay address and passcode, then turning on sharing.', 'Turn on');
+        if (!ok) return setShareNote('');
+      } else if (!mine) {
+        const ok = await confirmDialog('Join the shared list?',
+          `It has ${plural(theirs, 'item')}. This phone will show the same list, inventory and store layout as the other phone, and a change made on either one appears on both.`, 'Join');
+        if (!ok) return setShareNote('');
+        mode = 'take';
+      } else {
+        mode = await choiceDialog('Join the shared list?',
+          `The shared list has ${plural(theirs, 'item')}, and this phone has ${plural(mine, 'item')} of its own. What should happen to this phone\u2019s items?`, [
+            ['add', 'Add them to the shared list', 'Both phones get everything. Items with the same name are combined.'],
+            ['take', 'Leave them out', 'This phone switches to the shared list and drops its own items.'],
+            ['replace', 'Replace the shared list with them', 'Every phone ends up with this phone\u2019s list. The other phone has to turn sharing on again.'],
+          ]);
+        if (!mode) return setShareNote('');
+        if (mode === 'replace') {
+          const ok = await confirmDialog('Replace the shared list?',
+            `The ${plural(theirs, 'item')} in the shared list will be removed for every phone and replaced with what is on this phone.`, 'Replace', true);
+          if (!ok) return setShareNote('');
+        }
+      }
+      setShareNote('Turning on sharing...');
+      await joinShare(mode);
+      shareNote = '';
+      toast(mode === 'take' ? 'Joined the shared list' : 'Sharing is on');
+    } catch (err) {
+      setShareNote('Sharing was not turned on. ' + err.message);
+    } finally {
+      btn.disabled = false;
+      drawShare();
+    }
+  }
+
+  // mode: 'add' puts this phone's data into the shared copy, 'take' drops it in favour of
+  // the shared copy, 'replace' empties the shared copy first.
+  async function joinShare(mode) {
+    const info = await relay('/share', null, null, { action: mode === 'replace' ? 'replace' : 'start' });
+    if (!info || typeof info.epoch !== 'string' || !info.epoch) throw relayError('server', 'The relay did not start the shared list.');
+    const fresh = cleanSync({ on: true, epoch: info.epoch, dev: uid() });
+    // The whole shared copy is fetched before anything on this phone is touched.
+    const got = [];
+    let since = 0;
+    for (let round = 0; ; round++) {
+      if (round >= 300) throw relayError('server', 'The shared list is too large to fetch.');
+      const data = await relay('/sync', null, null, { epoch: fresh.epoch, dev: fresh.dev, since, changes: [] });
+      if (!Array.isArray(data.changes) || !Number.isSafeInteger(data.seq)) throw relayError('server', 'The relay sent an answer the app could not read.');
+      for (const row of data.changes) got.push(row);
+      since = data.seq;
+      if (!data.more) break;
+    }
+    // From here on nothing waits on the network, so it all happens or none of it does.
+    if (sync.on) return;
+    keepBefore();
+    hideToast(); // an Undo from before sharing no longer applies
+    const local = toMap(state);
+    const own = ownSettings();
+    syncGen++;
+    sync = fresh;
+    view = textMap(local); // so far nothing counts as a change made here
+    receive(got);
+    sync.since = since;
+    sync.last = new Date().toISOString();
+    const theirs = new Set(Object.keys(sync.truth).filter((k) => /^[sci]:/.test(k)).map((k) => k.slice(2)));
+    if (mode !== 'take') {
+      // Records the shared copy does not have are added. Where it has one (or had one and
+      // deleted it), its version stays.
+      const known = new Set(Object.keys(sync.ts));
+      const at = stamp();
+      for (const k of Object.keys(local)) {
+        // An item's list and stock records go with the item itself.
+        const owner = k[0] === 'l' || k[0] === 'k' ? 'i:' + k.slice(2) : k;
+        if (known.has(k) || known.has(owner)) continue;
+        sync.truth[k] = JSON.parse(JSON.stringify(local[k]));
+        sync.ts[k] = at;
+        sync.dirty[k] = 1;
+      }
+    }
+    adopt(fromMap(sync.truth, own));
+    if (mode !== 'take') foldShared(theirs);
+    syncProblem = '';
+    syncWarned = false;
+    save();
+    render();
+    syncNow();
+  }
+
+  function leaveSharing(note) {
+    syncGen++;
+    clearTimeout(syncTimer);
+    hideToast();
+    sync = offSync(note);
+    view = {};
+    remoteAt.clear();
+    syncProblem = '';
+    shareNote = '';
+    save();
+    render();
+  }
+
+  async function shareOff() {
+    if (!sync.on) return;
+    if (shareWaiting()) await syncNow();
+    if (!sync.on) return;
+    const n = shareWaiting();
+    const ok = await confirmDialog('Turn off sharing on this phone?',
+      'This phone keeps the list as it is now, but stops sending and receiving changes. The shared list and the other phone are not affected.'
+      + (n ? ` ${plural(n, 'change')} made here could not be sent and will stay on this phone only.` : ''), 'Turn off');
+    if (!ok || !sync.on) return;
+    leaveSharing('');
+    toast('Sharing is off on this phone');
+  }
+
+  async function shareBack() {
+    const before = readBefore();
+    if (!before || sync.on) return;
+    const ok = await confirmDialog('Put back the earlier data?',
+      `This replaces what is on this phone now with the ${plural(before.items, 'item')} it had on ${new Date(before.at).toLocaleDateString(undefined, { dateStyle: 'medium' })}, just before sharing was last turned on.`, 'Put back', true);
+    if (!ok || sync.on) return;
+    let next;
+    try {
+      next = normalize(JSON.parse(localStorage.getItem(BEFORE_KEY)).data);
+    } catch (err) {
+      toast('The earlier data could not be read.');
+      return;
+    }
+    const snap = snapshot();
+    state = next;
+    save();
+    render();
+    toast('Earlier data put back', snap);
+  }
+
+  async function shareSync() {
+    setShareNote('Syncing...');
+    await syncNow();
+    setShareNote('');
+  }
+
   // ---------- Drawing ----------
 
   function render() {
@@ -1304,6 +1926,7 @@
     else renderSetup();
     if ($('#past-dialog').open) renderPast();
     drawKeep();
+    drawShare();
   }
 
   function setBadge(sel, n) {
@@ -2014,6 +2637,22 @@
     });
   }
 
+  // Offers a few named choices. Resolves with the chosen one's key, or null if closed.
+  function choiceDialog(title, text, options) {
+    return new Promise((resolve) => {
+      const d = $('#choice-dialog');
+      let answer = null;
+      $('#choice-title').textContent = title;
+      $('#choice-text').textContent = text;
+      $('#choice-list').replaceChildren(...options.map(([key, label, note]) => el('button', { class: 'btn option', type: 'button', onclick: () => { answer = key; d.close(); } },
+        el('span', { text: label }),
+        el('small', { text: note }))));
+      $('#choice-cancel').onclick = () => d.close();
+      d.addEventListener('close', () => resolve(answer), { once: true });
+      d.showModal();
+    });
+  }
+
   // Offers the areas Kroger suggested. Resolves with the chosen one, 'none', or null if closed.
   function pickDialog(name, spots) {
     return new Promise((resolve) => {
@@ -2628,7 +3267,8 @@
       return;
     }
     const ok = await confirmDialog('Restore this backup?',
-      `It holds ${plural(next.items.length, 'item')} and will replace everything currently in the app.`, 'Restore', true);
+      `It holds ${plural(next.items.length, 'item')} and will replace everything currently in the app.`
+      + (sync.on ? ' Sharing is on, so it replaces the list on the other phone too.' : ''), 'Restore', true);
     if (!ok) return;
     const snap = snapshot();
     state = next;
@@ -2638,8 +3278,11 @@
   }
 
   async function eraseAll() {
-    const ok = await confirmDialog('Erase everything?', 'This removes all items, categories and store areas from this device. The Kroger lookup settings are kept.', 'Erase', true);
+    const ok = await confirmDialog('Erase everything?', sync.on
+      ? 'Sharing is on. This erases this phone only and turns sharing off here. The shared list stays as it is for the other phone. The relay settings are kept.'
+      : 'This removes all items, categories and store areas from this device. The Kroger lookup settings are kept.', 'Erase', true);
     if (!ok) return;
+    if (sync.on) leaveSharing('');
     const snap = snapshot();
     const keep = { storeId: state.settings.storeId, storeName: state.settings.storeName };
     state = defaultState();
@@ -2672,6 +3315,7 @@
   $$('.tabbar button').forEach((b) => b.addEventListener('click', () => {
     tab = b.dataset.tab;
     relayNote = false;
+    shareNote = '';
     window.scrollTo(0, 0);
     render();
   }));
@@ -2791,11 +3435,35 @@
   $('#import-btn').addEventListener('click', () => $('#import-file').click());
   $('#import-file').addEventListener('change', importData);
   $('#erase-btn').addEventListener('click', eraseAll);
+
+  $('#share-on').addEventListener('click', shareOn);
+  $('#share-sync').addEventListener('click', shareSync);
+  $('#share-off').addEventListener('click', shareOff);
+  $('#share-back').addEventListener('click', shareBack);
+  $('#share-chip').addEventListener('click', () => {
+    tab = 'setup';
+    render();
+    $('#share-title').scrollIntoView({ block: 'start' });
+  });
+  // While the app is open it keeps in step with the other phones. A change made just
+  // before the app is put away is sent on the way out.
+  setInterval(() => { if (sync.on && !document.hidden) syncNow(); }, SYNC_EVERY);
+  document.addEventListener('visibilitychange', () => {
+    if (!sync.on) return;
+    if (!document.hidden) syncNow();
+    else if (shareWaiting()) syncNow({ keepalive: true });
+  });
+  window.addEventListener('online', () => { if (sync.on) syncNow(); });
+  document.addEventListener('focusout', () => {
+    if (!renderLater) return;
+    renderLater = false;
+    setTimeout(render, 0);
+  });
   $('#reload-btn').addEventListener('click', () => window.location.reload());
 
   // Pick up changes made in another tab, and refresh dates after the app was in the background.
   window.addEventListener('storage', (e) => {
-    if (e.key === STORAGE_KEY) { state = load(); render(); }
+    if (e.key === STORAGE_KEY) { syncGen++; state = load(); render(); }
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !document.querySelector('dialog[open]') && !(document.activeElement && document.activeElement.matches('input, select'))) render();
@@ -2807,5 +3475,6 @@
   $('#kroger-section').open = !lookupReady();
   render();
   fillBrands();
+  if (sync.on) syncNow();
   if (loadProblem) toast('Saved data could not be read, so the app started empty. Restore a backup under Setup.');
 })();

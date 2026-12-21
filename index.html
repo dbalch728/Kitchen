@@ -14,11 +14,11 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=1.8.0">
+<link rel="stylesheet" href="app.css?v=2.0.0">
 </head>
 <body>
 
-<header class="topbar"><h1 id="view-title">Grocery list</h1></header>
+<header class="topbar"><div class="topbar-in"><h1 id="view-title">Grocery list</h1><button id="share-chip" class="share-chip" type="button" aria-label="Sharing status. Opens Setup." hidden></button></div></header>
 
 <main>
   <!-- Grocery list -->
@@ -120,8 +120,20 @@
       <button id="paste-open" class="btn" type="button">Paste a list</button>
     </div>
 
+    <h2 id="share-title" class="group"><span>Sharing</span><span id="share-state" class="tag"></span></h2>
+    <p class="hint">Keeps one list and one inventory on two or more phones. Each phone needs the relay address and passcode entered at the top of this screen, and the relay needs a database attached in Cloudflare.</p>
+    <div class="card pad stack">
+      <p id="share-status" class="hint" role="status"></p>
+      <div class="button-row">
+        <button id="share-on" class="btn" type="button">Turn on sharing</button>
+        <button id="share-sync" class="btn" type="button" hidden>Sync now</button>
+        <button id="share-off" class="btn" type="button" hidden>Turn off sharing</button>
+      </div>
+      <button id="share-back" class="btn" type="button" hidden></button>
+    </div>
+
     <h2 class="group">Backup</h2>
-    <p class="hint">Everything is stored only on this device. Removing the app from your Home Screen or clearing website data erases it, so save a backup now and then.</p>
+    <p class="hint">Your data is stored on this device. Removing the app from your Home Screen or clearing website data erases it here, so save a backup now and then, even with sharing on.</p>
     <div class="button-row">
       <button id="export-btn" class="btn" type="button">Save a backup</button>
       <button id="import-btn" class="btn" type="button">Restore a backup</button>
@@ -403,6 +415,19 @@
   </form>
 </dialog>
 
+<!-- A few named choices -->
+<dialog id="choice-dialog" aria-labelledby="choice-title">
+  <div class="dialog-body">
+    <h2 id="choice-title"></h2>
+    <p id="choice-text" class="hint"></p>
+    <div id="choice-list" class="stack"></div>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button id="choice-cancel" class="btn" type="button">Cancel</button>
+    </div>
+  </div>
+</dialog>
+
 <!-- Yes/no confirmation -->
 <dialog id="confirm-dialog" aria-labelledby="confirm-title">
   <form method="dialog">
@@ -418,6 +443,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=1.8.0"></script>
+<script src="app.js?v=2.0.0"></script>
 </body>
 </html>
