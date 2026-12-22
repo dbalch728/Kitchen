@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.1.1">
+<link rel="stylesheet" href="app.css?v=2.2.0">
 </head>
 <body>
 
@@ -135,7 +135,7 @@
     </div>
 
     <h2 class="group">Backup</h2>
-    <p class="hint">Your data is stored on this device. Removing the app from your Home Screen or clearing website data erases it here, so save a backup now and then, even with sharing on.</p>
+    <p class="hint">Your data is stored on this device. Deleting the Kitchen icon or clearing website data erases it here, so save a backup now and then, even with sharing on.</p>
     <div class="button-row">
       <button id="export-btn" class="btn" type="button">Save a backup</button>
       <button id="import-btn" class="btn" type="button">Restore a backup</button>
@@ -183,6 +183,12 @@
       <input id="f-name" type="text" maxlength="80" autocomplete="off" autocapitalize="sentences">
     </label>
     <p id="f-error" class="error" role="alert" hidden></p>
+    <button id="f-scan" class="btn" type="button">Scan barcode</button>
+    <p id="f-scan-note" class="hint" role="status" hidden></p>
+    <div id="f-codes-row" class="switch-row" hidden>
+      <span id="f-codes"></span>
+      <button id="f-codes-forget" class="btn small" type="button">Forget</button>
+    </div>
     <label class="field">Brand (optional)
       <input id="f-brand" type="text" maxlength="40" autocomplete="off" autocapitalize="words">
     </label>
@@ -197,10 +203,6 @@
       </div>
     </div>
     <p id="f-kroger" class="hint" hidden></p>
-    <div id="f-codes-row" class="switch-row" hidden>
-      <span id="f-codes"></span>
-      <button id="f-codes-forget" class="btn small" type="button">Forget</button>
-    </div>
     <label class="switch-row"><span>On the grocery list</span><input id="f-onlist" type="checkbox"></label>
     <label class="switch-row"><span>Keep in inventory</span><input id="f-tracked" type="checkbox"></label>
     <div id="f-stock-fields" class="stack">
@@ -423,9 +425,9 @@
     <h2 id="invite-title" tabindex="-1" autofocus>Invite someone</h2>
     <div id="invite-code" class="invite-code" role="img" aria-label="Invite code"></div>
     <ol class="steps">
-      <li>On the other phone, point the Camera at this code and open the link.</li>
-      <li>Add Kitchen to its Home Screen and open it from there.</li>
-      <li>In Setup, tap Scan invite and scan this code again.</li>
+      <li>On the other phone, point the Camera app at this code and tap the link.</li>
+      <li>Follow the steps it shows to get a Kitchen icon, then tap that icon.</li>
+      <li>In Kitchen, tap Setup, then Scan invite, and scan this again.</li>
     </ol>
     <p class="hint">This code holds your relay passcode, so show it in person and never send a picture of it. If it will not scan, turn the brightness up.</p>
     <div class="dialog-actions">
@@ -452,6 +454,7 @@
   <div class="dialog-body">
     <h2 id="choice-title"></h2>
     <p id="choice-text" class="hint"></p>
+    <ol id="choice-steps" class="steps" hidden></ol>
     <div id="choice-list" class="stack"></div>
     <div class="dialog-actions">
       <span class="spacer"></span>
@@ -475,6 +478,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.1.1"></script>
+<script src="app.js?v=2.2.0"></script>
 </body>
 </html>

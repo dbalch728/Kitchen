@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.1.1';
+  const APP_VERSION = '2.2.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -1068,7 +1068,7 @@
 
   // ----- The scanner -----
 
-  const scan = { open: false, mode: 'list', stream: null, timer: 0, busy: false, paused: false, last: '', lastAt: 0, shown: '', read: null, canvas: null, ctx: null };
+  const scan = { open: false, run: 0, mode: 'list', stream: null, timer: 0, busy: false, paused: false, last: '', lastAt: 0, shown: '', read: null, canvas: null, ctx: null };
 
   // Loads the bundled barcode reader the first time the scanner is opened.
   let readerLoading = null;
@@ -1185,6 +1185,12 @@
   async function openScanner(mode) {
     closeKeep();
     scan.open = true;
+    scan.run += 1;
+    // Opened from the item form, a scan only fills in that form: no list or stock choices.
+    const linking = mode === 'link';
+    $('#scan-title').textContent = linking ? 'Link a barcode' : 'Scan a barcode';
+    $('#scan-close').textContent = linking ? 'Cancel' : 'Done';
+    $('#scan-mode').hidden = linking;
     scan.paused = false;
     scan.last = '';
     scan.shown = '';
@@ -1266,6 +1272,7 @@
   }
 
   async function handleCode(code) {
+    if (scan.mode === 'link') return linkCode(code);
     const snap = snapshot();
     let it = findByCode(code);
     let fresh = false;
@@ -2320,11 +2327,16 @@
       useInvite(inv);
       return;
     }
-    // An iPhone or iPad showing the app in Safari rather than from the Home Screen, which keeps separate data.
-    // Nothing is set up here: a copy joined in Safari would leave the Home Screen app empty.
-    choiceDialog('Open Kitchen from the Home Screen',
-      'An invite is used inside the Kitchen app, which on an iPhone opens from the Home Screen and keeps its own data there. If Kitchen is not on the Home Screen yet, tap the Share button and choose Add to Home Screen. Then open Kitchen from the Home Screen, go to Setup, tap Scan invite under Sharing, and scan the code again.',
-      [], 'OK');
+    // An iPhone or iPad showing the app in Safari rather than from its icon, which keeps separate data.
+    // Nothing is set up here: a copy joined in Safari would leave the one behind the icon empty.
+    choiceDialog('Use the Kitchen icon to join',
+      'This page is open in Safari. The shared list goes in the Kitchen app, which has its own icon next to your other apps.',
+      [], 'OK', [
+        'If there is no Kitchen icon yet: tap the Share button at the edge of the screen (a square with an arrow pointing up), then Add to Home Screen, then Add. If you do not see the Share button, tap the three dots first.',
+        'Leave Safari and tap the Kitchen icon next to your other apps.',
+        'In Kitchen, tap Setup, scroll down to Sharing and tap Scan invite.',
+        'Point the camera at the code on the other phone again.',
+      ]);
   }
 
   // The camera screen that reads an invite code off another phone.
@@ -3144,7 +3156,7 @@
   }
 
   // Offers a few named choices. Resolves with the chosen one's key, or null if closed.
-  function choiceDialog(title, text, options, closeLabel) {
+  function choiceDialog(title, text, options, closeLabel, steps = []) {
     return new Promise((resolve) => {
       const d = $('#choice-dialog');
       let answer = null;
@@ -3154,6 +3166,8 @@
         el('span', { text: label }),
         el('small', { text: note }))));
       $('#choice-list').hidden = !options.length;
+      $('#choice-steps').replaceChildren(...steps.map((s) => el('li', { text: s })));
+      $('#choice-steps').hidden = !steps.length;
       $('#choice-cancel').textContent = closeLabel || 'Cancel';
       $('#choice-cancel').onclick = () => d.close();
       d.addEventListener('close', () => resolve(answer), { once: true });
@@ -3193,6 +3207,7 @@
   // ----- Item -----
 
   let editing = null;
+  const NEW_STOP = 'new'; // stands for an area that Save will add to the store layout
 
   function krogerNote(k) {
     const p = $('#f-kroger');
@@ -3203,7 +3218,140 @@
   function fillItemStops(value) {
     const c = catById($('#f-category').value);
     const usual = c && c.stopId && stopById(c.stopId) ? stopById(c.stopId).name : 'none set';
-    fillSelect($('#f-stop'), stopOptions(`By category (${usual})`), value && stopById(value) ? value : '');
+    const options = stopOptions(`By category (${usual})`);
+    // An area a scan asked for that is not in the store layout yet. It is only added on Save.
+    const wanted = editing && editing.newSpot ? peekStop(editing.newSpot.area, editing.newSpot.number) : null;
+    if (wanted && wanted.name) options.push([NEW_STOP, `${wanted.name} (new)`]);
+    let pick = value && stopById(value) ? value : '';
+    if (value === NEW_STOP && wanted) pick = wanted.id || NEW_STOP;
+    fillSelect($('#f-stop'), options, pick);
+  }
+
+  // ----- Scanning a barcode for the item being edited -----
+
+  // The item's barcodes as they will be after Save.
+  function editCodes() {
+    const it = editing.id ? state.items.find((i) => i.id === editing.id) : null;
+    const old = it && !editing.forgetCodes ? it.codes : [];
+    return { it, old, all: old.concat(editing.addCodes.filter((c) => !old.includes(c))) };
+  }
+  function drawEditCodes() {
+    const { it, old, all } = editCodes();
+    const added = all.length > old.length;
+    const scanned = added || !!editing.fill;
+    const forgot = editing.forgetCodes;
+    $('#f-codes-row').hidden = !all.length && !forgot;
+    $('#f-codes').textContent = added
+      ? `${plural(all.length, 'barcode')} once you save${forgot ? '. The old ones will be forgotten.' : ''}`
+      : forgot ? 'Its barcodes will be forgotten when you save.'
+      : all.length ? `${plural(all.length, 'barcode')} saved for scanning` : '';
+    const btn = $('#f-codes-forget');
+    btn.textContent = scanned ? 'Undo scan' : 'Forget';
+    btn.hidden = !scanned && forgot;
+    putPicture('#f-pic', added && !old.length ? picture('edit', picIds(all[0]), 'pic-big') : it ? itemPicture(it, 'pic-big') : null);
+  }
+  function setScanNote(text) {
+    $('#f-scan-note').textContent = text;
+    $('#f-scan-note').hidden = !text;
+  }
+
+  // One barcode read for the item being edited. It only fills in the form; Save keeps it.
+  async function linkCode(code) {
+    const target = editing;
+    const run = scan.run;
+    const { all } = editCodes();
+    const owner = findByCode(code);
+    scanFeedback();
+    if (owner && owner.id !== target.id) {
+      setScanStatus(`That barcode already belongs to ${owner.name}. Nothing was changed.`);
+      return;
+    }
+    const known = all.includes(code);
+    if (!known && all.length >= 20) {
+      setScanStatus('This item already has 20 barcodes, which is the most it can hold.');
+      return;
+    }
+    let product = null;
+    let problem = '';
+    if (lookupReady()) {
+      setScanStatus('Looking it up...');
+      try { product = await fetchProduct(code); } catch (err) { problem = err.message; }
+    }
+    // Cancelled while it was being looked up.
+    if (!scan.open || scan.run !== run || editing !== target) return;
+    if (!known) target.addCodes.push(code);
+    const said = fillFromProduct(product);
+    drawEditCodes();
+    setScanNote([
+      product ? `Kroger lists it as \u201c${str(product.name, 120)}\u201d${product.size ? ', ' + str(product.size, 20) : ''}.`
+        : problem ? `The barcode is linked, but it could not be looked up. ${problem}`
+        : lookupReady() ? 'The barcode is linked, but Kroger does not list it at your store.'
+        : 'The barcode is linked. The Kroger lookup is not set up, so nothing else was filled in.',
+      ...said,
+      'Tap Save to keep this.',
+    ].join(' '));
+    $('#scan-dialog').close();
+  }
+
+  // Fills in what the form is missing from a scanned product. Returns what to tell the person.
+  function fillFromProduct(product) {
+    if (!product) return [];
+    const said = [];
+    // What the form said before the first scan, so that Undo scan can put it back.
+    const fill = editing.fill || (editing.fill = {
+      name: $('#f-name').value, brand: $('#f-brand').value, stop: $('#f-stop').value,
+      spot: editing.spot, note: $('#f-kroger').textContent, set: {},
+    });
+    if (!$('#f-name').value.trim()) {
+      $('#f-name').value = fill.set.name = shortName(product);
+      nameChanged();
+    }
+    const brand = tidyText(product.brand, 40);
+    if (brand && !$('#f-brand').value.trim()) $('#f-brand').value = fill.set.brand = brand;
+    const spot = productSpot(product);
+    if (!spot) {
+      said.push('Kroger gives no aisle for it.');
+    } else if (editing.byHand) {
+      said.push('The store area you picked was kept.');
+    } else {
+      const where = peekStop(spot.area, spot.number);
+      editing.spot = spot;
+      editing.newSpot = where.id ? null : spot;
+      fillItemStops(where.id || NEW_STOP);
+      fill.set.stop = $('#f-stop').value;
+      krogerNote(spot);
+    }
+    return said;
+  }
+
+  // Takes back the scans made since the form was opened, and what they filled in.
+  function undoScan() {
+    const fill = editing.fill;
+    editing.addCodes = [];
+    editing.fill = null;
+    if (fill) {
+      const { set } = fill;
+      if (set.name !== undefined && $('#f-name').value === set.name) { $('#f-name').value = fill.name; nameChanged(); }
+      if (set.brand !== undefined && $('#f-brand').value === set.brand) $('#f-brand').value = fill.brand;
+      if (set.stop !== undefined && $('#f-stop').value === set.stop) {
+        editing.spot = fill.spot;
+        editing.newSpot = null;
+        fillItemStops(fill.stop);
+        $('#f-kroger').textContent = fill.note;
+        $('#f-kroger').hidden = !fill.note;
+      }
+    }
+    setScanNote('');
+    drawEditCodes();
+  }
+
+  // A new item's category and place follow its name until they are picked by hand.
+  function nameChanged() {
+    if (!editing || editing.catTouched) return;
+    const cat = suggestCategory($('#f-name').value);
+    $('#f-category').value = cat;
+    fillItemStops($('#f-stop').value);
+    if (!editing.locTouched) $('#f-location').value = defaultLocation(cat);
   }
 
   function openItem(id, preset) {
@@ -3215,13 +3363,17 @@
       initialOnList: base.onList,
       initialStop: stopId,
       spot: null,
+      newSpot: null,
+      byHand: !!stopId && base.stopSource === 'manual',
+      addCodes: [],
+      forgetCodes: false,
+      fill: null,
       catTouched: !!it,
       locTouched: !!it || !!(preset && preset.location),
     };
     $('#item-title').textContent = it ? 'Edit item' : 'New item';
     $('#f-name').value = base.name;
     $('#f-brand').value = base.brand;
-    putPicture('#f-pic', it ? itemPicture(it, 'pic-big') : null);
     fillSelect($('#f-category'), state.categories.map((c) => [c.id, c.name]), base.categoryId);
     fillSelect($('#f-location'), LOCATIONS.map((l) => [l.id, l.name]), base.location);
     fillItemStops(stopId);
@@ -3234,11 +3386,8 @@
     $('#f-min').value = base.min ? fmtQty(base.min) : '';
     $('#f-expiry').value = base.expiry;
     $('#f-delete').hidden = !it;
-    editing.forgetCodes = false;
-    const codes = it ? it.codes.length : 0;
-    $('#f-codes-row').hidden = !codes;
-    $('#f-codes').textContent = codes ? `${plural(codes, 'barcode')} saved for scanning` : '';
-    $('#f-codes-forget').hidden = false;
+    setScanNote('');
+    drawEditCodes();
     $('#f-stock-fields').hidden = !base.tracked;
     showError('#f-error', '');
     $('#item-dialog').showModal();
@@ -3261,6 +3410,8 @@
       save();
       if (!stopId) return;
       editing.spot = answer;
+      editing.newSpot = null;
+      editing.byHand = false;
       fillItemStops(stopId);
       krogerNote(answer);
     } catch (err) {
@@ -3279,13 +3430,14 @@
     if (clash && clash.id !== editing.id) return showError('#f-error', 'You already have an item with this name.');
 
     const wantList = $('#f-onlist').checked;
-    const wantStop = stopById($('#f-stop').value) ? $('#f-stop').value : '';
+    let wantStop = stopById($('#f-stop').value) ? $('#f-stop').value : '';
     const isNew = !editing.id;
     const stopTouched = wantStop !== editing.initialStop || !!editing.spot;
     let renamed = false;
     let lowAdded = false;
     let savedId = editing.id;
     commit(() => {
+      if ($('#f-stop').value === NEW_STOP && editing.spot) wantStop = resolveStop(editing.spot.area, editing.spot.number);
       let it = editing.id ? state.items.find((i) => i.id === editing.id) : null;
       if (!it) {
         it = newItem();
@@ -3327,6 +3479,10 @@
         }
       }
       if (editing.forgetCodes) it.codes = [];
+      for (const code of editing.addCodes) {
+        // Another phone may have given the barcode to a different item in the meantime.
+        if (!findByCode(code) && it.codes.length < 20) it.codes.push(code);
+      }
       lowAdded = !wasOnList && it.onList && it.auto;
     });
     $('#item-dialog').close();
@@ -3866,13 +4022,8 @@
   $('#f-lookup').addEventListener('click', lookupInDialog);
   $('#f-expiry-clear').addEventListener('click', () => { $('#f-expiry').value = ''; });
   $('#f-tracked').addEventListener('change', (e) => { $('#f-stock-fields').hidden = !e.target.checked; });
-  $('#f-name').addEventListener('input', () => {
-    if (!editing || editing.catTouched) return;
-    const cat = suggestCategory($('#f-name').value);
-    $('#f-category').value = cat;
-    fillItemStops($('#f-stop').value);
-    if (!editing.locTouched) $('#f-location').value = defaultLocation(cat);
-  });
+  $('#f-name').addEventListener('input', nameChanged);
+  $('#f-scan').addEventListener('click', () => openScanner('link'));
   $('#f-category').addEventListener('change', () => {
     editing.catTouched = true;
     fillItemStops($('#f-stop').value);
@@ -3881,8 +4032,12 @@
   $('#f-location').addEventListener('change', () => { editing.locTouched = true; });
   $('#f-stop').addEventListener('change', () => {
     // A hand-picked area replaces what Kroger said, so its note no longer applies.
-    const spot = editing.spot;
-    if (!spot || resolveStop(spot.area, spot.number) !== $('#f-stop').value) { editing.spot = null; krogerNote(null); }
+    const value = $('#f-stop').value;
+    if (value === NEW_STOP) editing.spot = editing.newSpot;
+    const where = editing.spot ? peekStop(editing.spot.area, editing.spot.number) : null;
+    if (!where || (where.id || NEW_STOP) !== value) editing.spot = null;
+    editing.byHand = !!value && !editing.spot;
+    krogerNote(editing.spot);
   });
 
   $('#putaway-form').addEventListener('submit', savePutAway);
@@ -3908,9 +4063,9 @@
   $('#a-cancel').addEventListener('click', () => $('#aisles-dialog').close());
 
   $('#f-codes-forget').addEventListener('click', () => {
+    if (editing.addCodes.length || editing.fill) return undoScan();
     editing.forgetCodes = true;
-    $('#f-codes').textContent = 'Its barcodes will be forgotten when you save.';
-    $('#f-codes-forget').hidden = true;
+    drawEditCodes();
   });
 
   $('#scan-list').addEventListener('click', () => openScanner('list'));
