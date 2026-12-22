@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.1.0';
+  const APP_VERSION = '2.1.1';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -1772,12 +1772,20 @@
         throw err;
       }
       if (!info.db) throw relayError('nodb', 'The relay has no database attached yet. Add one in Cloudflare, then try again.');
-      const theirs = info.epoch && Number.isSafeInteger(info.items) ? info.items : 0;
+      const exists = !!info.epoch;
+      const theirs = exists && Number.isSafeInteger(info.items) ? info.items : 0;
       const mine = state.items.length;
       let mode = 'add';
-      if (!theirs) {
+      if (!exists || (!theirs && mine)) {
         const ok = await confirmDialog('Share this phone\u2019s list?',
           'This phone\u2019s list, inventory and store layout become the shared copy. Another phone joins by entering the same relay address and passcode, then turning on sharing.', 'Turn on');
+        if (!ok) return setShareNote('');
+        // A shared copy started on a device with nothing in it gives way to this phone's
+        // store, settings and layout, as the question above promises.
+        if (exists) mode = 'mine';
+      } else if (!theirs) {
+        const ok = await confirmDialog('Join the shared list?',
+          'It has no items yet. This phone will use the store and aisle layout already in the shared list, and a change made on either phone appears on both.', 'Join');
         if (!ok) return setShareNote('');
       } else if (!mine) {
         const ok = await confirmDialog('Join the shared list?',
@@ -1810,8 +1818,9 @@
     }
   }
 
-  // mode: 'add' puts this phone's data into the shared copy, 'take' drops it in favour of
-  // the shared copy, 'replace' empties the shared copy first.
+  // mode: 'add' puts this phone's data into the shared copy (where both have a record, the
+  // shared one stays), 'mine' does the same but this phone's records win, 'take' drops this
+  // phone's data in favour of the shared copy, 'replace' empties the shared copy first.
   async function joinShare(mode) {
     const info = await relay('/share', null, null, { action: mode === 'replace' ? 'replace' : 'start' });
     if (!info || typeof info.epoch !== 'string' || !info.epoch) throw relayError('server', 'The relay did not start the shared list.');
@@ -1842,20 +1851,23 @@
     const theirs = new Set(Object.keys(sync.truth).filter((k) => /^[sci]:/.test(k)).map((k) => k.slice(2)));
     if (mode !== 'take') {
       // Records the shared copy does not have are added. Where it has one (or had one and
-      // deleted it), its version stays.
+      // deleted it), its version stays, except in 'mine' mode, where this phone's goes in.
       const known = new Set(Object.keys(sync.ts));
-      const at = stamp();
+      const at = stamp(); // later than anything just received
       for (const k of Object.keys(local)) {
         // An item's list and stock records go with the item itself.
         const owner = k[0] === 'l' || k[0] === 'k' ? 'i:' + k.slice(2) : k;
-        if (known.has(k) || known.has(owner)) continue;
+        if (mode !== 'mine' && (known.has(k) || known.has(owner))) continue;
         sync.truth[k] = JSON.parse(JSON.stringify(local[k]));
         sync.ts[k] = at;
         sync.dirty[k] = 1;
       }
     }
     adopt(fromMap(sync.truth, own));
-    if (mode !== 'take') foldShared(theirs);
+    // Areas, categories and items with the same name on both sides are combined; the side
+    // whose records won above is the one that is kept.
+    const ours = new Set(Object.keys(local).filter((k) => /^[sci]:/.test(k)).map((k) => k.slice(2)));
+    if (mode !== 'take') foldShared(mode === 'mine' ? ours : theirs);
     syncProblem = '';
     syncWarned = false;
     save();
@@ -2309,10 +2321,10 @@
       return;
     }
     // An iPhone or iPad showing the app in Safari rather than from the Home Screen, which keeps separate data.
+    // Nothing is set up here: a copy joined in Safari would leave the Home Screen app empty.
     choiceDialog('Open Kitchen from the Home Screen',
-      'On an iPhone, Kitchen is meant to run from the Home Screen. If it is not there yet, tap the Share button and choose Add to Home Screen. Then open Kitchen from the Home Screen, go to Setup, tap Scan invite under Sharing, and scan the code again.',
-      [['here', 'Use it in Safari instead', 'Sets up sharing in this Safari tab. Safari can clear the app\u2019s data if it goes unused for a week.']],
-      'Close').then((answer) => { if (answer === 'here') useInvite(inv); });
+      'An invite is used inside the Kitchen app, which on an iPhone opens from the Home Screen and keeps its own data there. If Kitchen is not on the Home Screen yet, tap the Share button and choose Add to Home Screen. Then open Kitchen from the Home Screen, go to Setup, tap Scan invite under Sharing, and scan the code again.',
+      [], 'OK');
   }
 
   // The camera screen that reads an invite code off another phone.
@@ -3141,6 +3153,7 @@
       $('#choice-list').replaceChildren(...options.map(([key, label, note]) => el('button', { class: 'btn option', type: 'button', onclick: () => { answer = key; d.close(); } },
         el('span', { text: label }),
         el('small', { text: note }))));
+      $('#choice-list').hidden = !options.length;
       $('#choice-cancel').textContent = closeLabel || 'Cancel';
       $('#choice-cancel').onclick = () => d.close();
       d.addEventListener('close', () => resolve(answer), { once: true });
