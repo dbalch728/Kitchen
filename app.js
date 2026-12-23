@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.2.0';
+  const APP_VERSION = '2.3.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -282,11 +282,23 @@
         choices: stopId || !Array.isArray(it.choices) ? [] : it.choices.map(cleanSpot).filter(Boolean).slice(0, 4),
         looked: parseISO(it.looked) ? it.looked : '',
         codes: cleanCodes(it.codes, seenCodes),
+        was: cleanWas(it.was, name),
         bought,
         buys: Math.max(bought ? 1 : 0, clampInt(it.buys, 0, 99999, 0)),
       });
     }
     return s;
+  }
+
+  // Earlier names an item still answers to, newest first.
+  const WAS_MAX = 5;
+  function cleanWas(list, name) {
+    const out = [];
+    for (const v of Array.isArray(list) ? list : []) {
+      const n = str(v, 80);
+      if (n && !sameText(n, name) && !out.some((x) => sameText(x, n)) && out.length < WAS_MAX) out.push(n);
+    }
+    return out;
   }
 
   function cleanCodes(list, seen) {
@@ -309,7 +321,7 @@
   // names map to ("m:", "a:") and the settings both phones use ("g:"). Settings that
   // belong to one phone (last backup, Past items order) are not shared.
 
-  const ITEM_INFO = ['name', 'brand', 'categoryId', 'stopId', 'stopSource', 'kroger', 'choices', 'looked', 'codes'];
+  const ITEM_INFO = ['name', 'brand', 'categoryId', 'stopId', 'stopSource', 'kroger', 'choices', 'looked', 'codes', 'was'];
   const ITEM_LIST = ['onList', 'listQty', 'inCart', 'auto'];
   const ITEM_STOCK = ['tracked', 'location', 'qty', 'unit', 'min', 'asked', 'expiry', 'bought', 'buys'];
   const SEED_ORDER = new Map(CATEGORY_SEED.map((c, i) => [c.id, i]));
@@ -511,7 +523,12 @@
   const stopById = (id) => state.stops.find((s) => s.id === id);
   const stopByName = (name) => state.stops.find((s) => sameText(s.name, name));
   const locName = (id) => (LOCATIONS.find((l) => l.id === id) || LOCATIONS[0]).name;
-  const findByName = (name) => state.items.find((i) => sameText(i.name, name));
+  const itemNamed = (name) => state.items.find((i) => sameText(i.name, name));
+  const wasNamed = (it, name) => it.was.some((w) => sameText(w, name));
+  // The item with this name, else the one that had it before taking Kroger's name.
+  const findByName = (name) => itemNamed(name) || state.items.find((i) => wasNamed(i, name));
+  // What a search looks through: the name, the brand and any earlier names.
+  const searchText = (i) => [i.name, i.brand, ...i.was].join(' ').toLowerCase();
 
   function newItem(p = {}) {
     const categoryId = p.categoryId || 'other';
@@ -537,6 +554,7 @@
       choices: [],
       looked: '',
       codes: [],
+      was: [],
       bought: '',
       buys: 0,
     };
@@ -1030,9 +1048,11 @@
     const q = String(typed || '').trim().toLowerCase();
     const scored = [];
     for (const it of state.items) {
-      const w = wordsOf(it.name);
-      const inProduct = w.length > 0 && w.every((x) => have.has(x));
-      const inTyped = q.length >= 2 && it.name.toLowerCase().includes(q);
+      const names = [it.name, ...it.was];
+      const fits = names.map(wordsOf).filter((x) => x.length > 0 && x.every((y) => have.has(y)));
+      const w = fits.sort((a, b) => b.length - a.length)[0] || [];
+      const inProduct = w.length > 0;
+      const inTyped = q.length >= 2 && names.some((n) => n.toLowerCase().includes(q));
       if (inProduct || inTyped) scored.push({ it, score: (inTyped ? 100 : 0) + w.length });
     }
     return scored.sort((a, b) => b.score - a.score || byName(a.it, b.it)).slice(0, 4).map((x) => x.it);
@@ -1360,7 +1380,7 @@
         e.preventDefault();
         const name = str($('#i-name').value, 80);
         if (!name) return showError('#i-error', 'Enter a name, or pick one of your items.');
-        const existing = findByName(name);
+        const existing = itemNamed(name);
         if (existing) return link(existing);
         let categoryId = suggestCategory(name);
         if (categoryId === 'other' && product) categoryId = suggestCategory(product.name);
@@ -1546,6 +1566,7 @@
   // Folds one item into another with the same name, keeping whatever the kept one lacks.
   function absorbItem(w, x) {
     for (const c of x.codes) if (!w.codes.includes(c) && w.codes.length < 20) w.codes.push(c);
+    w.was = cleanWas(w.was.concat(x.was), w.name);
     if (!w.brand) w.brand = x.brand;
     if (!w.stopId && x.stopId) {
       w.stopId = x.stopId;
@@ -2554,7 +2575,7 @@
     const q = $('#add-name').value.trim().toLowerCase();
     if (!q) return;
     const matches = state.items
-      .filter((i) => !i.onList && i.name.toLowerCase().includes(q))
+      .filter((i) => !i.onList && [i.name, ...i.was].some((n) => n.toLowerCase().includes(q)))
       .sort((a, b) => (b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q)) || byName(a, b))
       .slice(0, 6);
     for (const it of matches) {
@@ -2721,7 +2742,7 @@
     const mode = state.settings.pastSort;
     const q = $('#past-search').value.trim().toLowerCase();
     const known = state.items.filter((i) => !i.onList || pastTouched.has(i.id));
-    const shown = known.filter((i) => !q || `${i.name} ${i.brand}`.toLowerCase().includes(q));
+    const shown = known.filter((i) => !q || searchText(i).includes(q));
 
     const active = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.past-row') : null;
     const focusId = active ? active.dataset.id : null;
@@ -2836,7 +2857,7 @@
     const q = stockSearch.trim().toLowerCase();
     const items = state.items.filter((i) => i.tracked
       && (stockFilter === 'all' || i.location === stockFilter)
-      && (!q || `${i.name} ${i.brand}`.toLowerCase().includes(q)));
+      && (!q || searchText(i).includes(q)));
     if (!items.length) {
       body.append(q
         ? emptyState('No matches', 'Nothing in your inventory matches that search.')
@@ -3207,6 +3228,7 @@
   // ----- Item -----
 
   let editing = null;
+  const NAME_TAKEN = 'You already have an item with this name.';
   const NEW_STOP = 'new'; // stands for an area that Save will add to the store layout
 
   function krogerNote(k) {
@@ -3281,6 +3303,8 @@
     if (!scan.open || scan.run !== run || editing !== target) return;
     if (!known) target.addCodes.push(code);
     const said = fillFromProduct(product);
+    target.krogerName = product ? shortName(product) : '';
+    drawUseName();
     drawEditCodes();
     setScanNote([
       product ? `Kroger lists it as \u201c${str(product.name, 120)}\u201d${product.size ? ', ' + str(product.size, 20) : ''}.`
@@ -3324,11 +3348,29 @@
     return said;
   }
 
+  // Offers Kroger's name in place of the one in the form.
+  function drawUseName() {
+    const n = editing.krogerName;
+    $('#f-use-name').hidden = !n || sameText(n, $('#f-name').value);
+  }
+  function useKrogerName() {
+    if (editing.oldName === null) editing.oldName = $('#f-name').value.trim();
+    $('#f-name').value = editing.krogerName;
+    if (editing.fill) editing.fill.set.name = editing.krogerName;
+    const clash = itemNamed(editing.krogerName);
+    showError('#f-error', clash && clash.id !== editing.id ? NAME_TAKEN : '');
+    drawUseName();
+    $('#f-name').scrollIntoView({ block: 'nearest' });
+  }
+
   // Takes back the scans made since the form was opened, and what they filled in.
   function undoScan() {
     const fill = editing.fill;
     editing.addCodes = [];
     editing.fill = null;
+    editing.krogerName = '';
+    editing.oldName = null;
+    showError('#f-error', '');
     if (fill) {
       const { set } = fill;
       if (set.name !== undefined && $('#f-name').value === set.name) { $('#f-name').value = fill.name; nameChanged(); }
@@ -3343,6 +3385,7 @@
     }
     setScanNote('');
     drawEditCodes();
+    drawUseName();
   }
 
   // A new item's category and place follow its name until they are picked by hand.
@@ -3368,6 +3411,8 @@
       addCodes: [],
       forgetCodes: false,
       fill: null,
+      krogerName: '', // offered after a scan
+      oldName: null, // the name Kroger's replaced; kept as an earlier name on Save
       catTouched: !!it,
       locTouched: !!it || !!(preset && preset.location),
     };
@@ -3388,6 +3433,7 @@
     $('#f-delete').hidden = !it;
     setScanNote('');
     drawEditCodes();
+    drawUseName();
     $('#f-stock-fields').hidden = !base.tracked;
     showError('#f-error', '');
     $('#item-dialog').showModal();
@@ -3426,8 +3472,8 @@
     e.preventDefault();
     const name = str($('#f-name').value, 80);
     if (!name) return showError('#f-error', 'Enter a name.');
-    const clash = findByName(name);
-    if (clash && clash.id !== editing.id) return showError('#f-error', 'You already have an item with this name.');
+    const clash = itemNamed(name);
+    if (clash && clash.id !== editing.id) return showError('#f-error', NAME_TAKEN);
 
     const wantList = $('#f-onlist').checked;
     let wantStop = stopById($('#f-stop').value) ? $('#f-stop').value : '';
@@ -3447,6 +3493,13 @@
       const wasOnList = it.onList;
       const cat = $('#f-category').value;
       renamed = !isNew && it.name.toLowerCase() !== name.toLowerCase();
+      if (editing.oldName !== null) {
+        const old = isNew ? editing.oldName : it.name;
+        // An earlier name leads to one item only: the latest to give it up.
+        for (const x of state.items) if (x !== it && wasNamed(x, old)) x.was = x.was.filter((w) => !sameText(w, old));
+        it.was.unshift(old);
+      }
+      it.was = cleanWas(it.was, name);
       it.name = name;
       it.brand = tidyText($('#f-brand').value, 40);
       it.categoryId = catById(cat) ? cat : 'other';
@@ -3744,7 +3797,7 @@
   }
 
   // The item a row will land on: the owner of its barcode, or an item with the same name.
-  const pasteTarget = (r) => (r.code && findByCode(r.code)) || findByName(str(r.name, 80)) || null;
+  const pasteTarget = (r) => (r.code && findByCode(r.code)) || (r.code ? itemNamed : findByName)(str(r.name, 80)) || null;
 
   function pasteStatus(r) {
     const it = pasteTarget(r);
@@ -4022,7 +4075,8 @@
   $('#f-lookup').addEventListener('click', lookupInDialog);
   $('#f-expiry-clear').addEventListener('click', () => { $('#f-expiry').value = ''; });
   $('#f-tracked').addEventListener('change', (e) => { $('#f-stock-fields').hidden = !e.target.checked; });
-  $('#f-name').addEventListener('input', nameChanged);
+  $('#f-name').addEventListener('input', () => { nameChanged(); drawUseName(); });
+  $('#f-use-name').addEventListener('click', useKrogerName);
   $('#f-scan').addEventListener('click', () => openScanner('link'));
   $('#f-category').addEventListener('change', () => {
     editing.catTouched = true;
