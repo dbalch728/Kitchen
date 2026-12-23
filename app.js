@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.3.0';
+  const APP_VERSION = '2.3.1';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -527,6 +527,11 @@
   const wasNamed = (it, name) => it.was.some((w) => sameText(w, name));
   // The item with this name, else the one that had it before taking Kroger's name.
   const findByName = (name) => itemNamed(name) || state.items.find((i) => wasNamed(i, name));
+  // An earlier name leads to one item only: the latest to give it up.
+  function rememberName(it, old) {
+    for (const x of state.items) if (x !== it && wasNamed(x, old)) x.was = x.was.filter((w) => !sameText(w, old));
+    it.was.unshift(old);
+  }
   // What a search looks through: the name, the brand and any earlier names.
   const searchText = (i) => [i.name, i.brand, ...i.was].join(' ').toLowerCase();
 
@@ -1313,6 +1318,10 @@
         return;
       }
       fresh = true;
+      if (answer.old && product && it.codes.length === 1) {
+        save();
+        await offerName(it, product);
+      }
     }
     const wasOnList = it.onList;
     let text = applyScan(it);
@@ -1328,6 +1337,21 @@
     setScanStatus(text, snap, it);
     askKeep(it, '#scan-keep');
     if (fresh && !it.stopId && !it.looked) queueLookup(it.id);
+  }
+
+  // A new barcode was linked to an item that already had a name: offers Kroger's name for it.
+  async function offerName(it, product) {
+    const n = shortName(product);
+    if (!n || itemNamed(n)) return;
+    const old = it.name;
+    const answer = await choiceDialog('Use Kroger\u2019s name?',
+      `You call this item \u201c${old}\u201d. Tap Kroger\u2019s name to use it instead.`,
+      [['kroger', n, `Typing \u201c${old}\u201d will still find it.`]], 'Keep my name');
+    // Checked again: another phone may have changed things while the question was open.
+    if (answer !== 'kroger' || itemNamed(n)) return;
+    rememberName(it, it.name);
+    it.was = cleanWas(it.was, n);
+    it.name = n;
   }
 
   async function manualCode(e) {
@@ -1369,9 +1393,10 @@
         result = attachCode(it, code, product);
         d.close();
       };
+      const linkOld = (it) => { answer.old = true; link(it); };
       const drawMatches = () => {
         const list = itemsLike(product ? product.name : '', $('#i-name').value);
-        $('#i-matches').replaceChildren(...list.map((it) => el('button', { class: 'btn option', type: 'button', onclick: () => link(it) },
+        $('#i-matches').replaceChildren(...list.map((it) => el('button', { class: 'btn option', type: 'button', onclick: () => linkOld(it) },
           el('span', { text: 'Same as ' + it.name }),
           el('small', { text: catName(it.categoryId) }))));
       };
@@ -1381,7 +1406,7 @@
         const name = str($('#i-name').value, 80);
         if (!name) return showError('#i-error', 'Enter a name, or pick one of your items.');
         const existing = itemNamed(name);
-        if (existing) return link(existing);
+        if (existing) return linkOld(existing);
         let categoryId = suggestCategory(name);
         if (categoryId === 'other' && product) categoryId = suggestCategory(product.name);
         const it = newItem({ name, categoryId });
@@ -3495,9 +3520,7 @@
       renamed = !isNew && it.name.toLowerCase() !== name.toLowerCase();
       if (editing.oldName !== null) {
         const old = isNew ? editing.oldName : it.name;
-        // An earlier name leads to one item only: the latest to give it up.
-        for (const x of state.items) if (x !== it && wasNamed(x, old)) x.was = x.was.filter((w) => !sameText(w, old));
-        it.was.unshift(old);
+        rememberName(it, old);
       }
       it.was = cleanWas(it.was, name);
       it.name = name;
