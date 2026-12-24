@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.6.0">
+<link rel="stylesheet" href="app.css?v=2.7.0">
 </head>
 <body>
 
@@ -218,9 +218,10 @@
     <label class="switch-row"><span>On the grocery list</span><input id="f-onlist" type="checkbox"></label>
     <label class="switch-row"><span>Keep in inventory</span><input id="f-tracked" type="checkbox"></label>
     <div id="f-stock-fields" class="stack">
-      <label class="field">Stored in
-        <select id="f-location"></select>
-      </label>
+      <div class="field">Where you keep it
+        <div id="f-home"></div>
+        <input id="f-location" type="hidden">
+      </div>
       <div class="field-row">
         <label class="field">Quantity on hand
           <input id="f-qty" type="number" min="0" step="any" inputmode="decimal">
@@ -378,6 +379,7 @@
       <div class="scan-guide" aria-hidden="true"></div>
     </div>
     <p id="scan-status" class="scan-status" role="status"></p>
+    <div id="scan-home" class="keep-bar" hidden></div>
     <div id="scan-keep" class="keep-bar" role="group" aria-label="Keep on hand" hidden></div>
     <ul id="scan-log" class="scan-log" aria-label="Earlier scans"></ul>
     <form id="scan-manual" class="with-button" autocomplete="off" novalidate>
@@ -458,12 +460,12 @@
 <!-- Use-by dates for items just bought -->
 <dialog id="putaway-dialog" aria-labelledby="putaway-title">
   <form id="putaway-form" novalidate>
-    <h2 id="putaway-title" tabindex="-1" autofocus>Use-by dates</h2>
-    <p class="hint">These went into your inventory. Add use-by dates for the ones you want tracked, or skip.</p>
+    <h2 id="putaway-title" tabindex="-1" autofocus>Put away</h2>
+    <p class="hint">These went into your inventory. Tap where each one is kept, and add a use-by date if you want one tracked.</p>
     <div id="putaway-list" class="stack"></div>
     <div class="dialog-actions">
       <span class="spacer"></span>
-      <button id="p-skip" class="btn" type="button">Skip</button>
+      <button id="p-skip" class="btn" type="button">Skip dates</button>
       <button class="btn primary" type="submit">Save dates</button>
     </div>
   </form>
@@ -540,6 +542,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.6.0"></script>
+<script src="app.js?v=2.7.0"></script>
 </body>
 </html>

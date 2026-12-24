@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.6.0';
+  const APP_VERSION = '2.7.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -29,12 +29,12 @@
     { id: 'dairy', name: 'Dairy & Eggs', loc: 'fridge', stop: 'Dairy', kw: ['milk', 'cheese', 'butter', 'yogurt', 'cream', 'sour cream', 'cream cheese', 'cottage cheese', 'egg', 'half and half', 'creamer', 'margarine', 'kefir'] },
     { id: 'frozen', name: 'Frozen', loc: 'freezer', kw: ['ice cream', 'ice', 'pizza', 'popsicle', 'waffle', 'fries', 'tater tot', 'sorbet', 'gelato', 'corn dog', 'fish stick'] },
     { id: 'bread', name: 'Bread', loc: 'pantry', kw: ['bread', 'bun', 'tortilla', 'pita', 'english muffin', 'wrap', 'naan'] },
-    { id: 'breakfast', name: 'Breakfast & Cereal', loc: 'pantry', kw: ['cereal', 'oatmeal', 'oat', 'granola', 'pancake mix', 'syrup', 'pop tart', 'grits'] },
+    { id: 'breakfast', name: 'Breakfast & Cereal', loc: 'pantry', kw: ['cereal', 'oatmeal', 'oat', 'granola', 'pancake mix', 'waffle mix', 'syrup', 'pop tart', 'grits'] },
     { id: 'canned', name: 'Canned Goods & Soup', loc: 'pantry', kw: ['soup', 'broth', 'stock', 'bean', 'tuna', 'chili', 'sardine', 'applesauce', 'tomato paste'] },
     { id: 'pasta', name: 'Pasta, Rice & Grains', loc: 'pantry', kw: ['pasta', 'spaghetti', 'noodle', 'macaroni', 'penne', 'lasagna', 'rice', 'quinoa', 'couscous', 'lentil', 'ramen', 'barley'] },
-    { id: 'baking', name: 'Baking & Spices', loc: 'pantry', kw: ['flour', 'sugar', 'baking soda', 'baking powder', 'yeast', 'vanilla', 'chocolate chip', 'spice', 'salt', 'black pepper', 'cinnamon', 'cumin', 'paprika', 'oregano', 'cocoa', 'cornstarch', 'sprinkle', 'cake mix', 'brownie mix', 'oil', 'olive oil', 'shortening'] },
+    { id: 'baking', name: 'Baking & Spices', loc: 'pantry', kw: ['flour', 'sugar', 'baking soda', 'baking powder', 'yeast', 'vanilla', 'chocolate chip', 'spice', 'salt', 'black pepper', 'cinnamon', 'cumin', 'paprika', 'oregano', 'cocoa', 'cornstarch', 'sprinkle', 'cake mix', 'brownie mix', 'pizza crust mix', 'pizza dough mix', 'seasoning', 'oil', 'olive oil', 'shortening'] },
     { id: 'condiments', name: 'Condiments & Sauces', loc: 'pantry', kw: ['ketchup', 'mustard', 'mayo', 'mayonnaise', 'sauce', 'salsa', 'dressing', 'vinegar', 'relish', 'pickle', 'olive', 'jam', 'jelly', 'peanut butter', 'almond butter', 'honey', 'marinade', 'gravy'] },
-    { id: 'snacks', name: 'Snacks & Candy', loc: 'pantry', kw: ['chip', 'cracker', 'pretzel', 'popcorn', 'cookie', 'candy', 'chocolate', 'nut', 'almond', 'peanut', 'cashew', 'trail mix', 'granola bar', 'protein bar', 'snack', 'gum', 'jerky'] },
+    { id: 'snacks', name: 'Snacks & Candy', loc: 'pantry', kw: ['chip', 'cracker', 'pretzel', 'popcorn', 'cookie', 'candy', 'chocolate', 'nut', 'almond', 'peanut', 'cashew', 'trail mix', 'granola bar', 'protein bar', 'ice cream cone', 'snack', 'gum', 'jerky'] },
     { id: 'beverages', name: 'Beverages', loc: 'pantry', kw: ['water', 'juice', 'soda', 'pop', 'cola', 'lemonade', 'sports drink', 'energy drink', 'drink', 'beer', 'wine', 'seltzer'] },
     { id: 'coffee', name: 'Coffee & Tea', loc: 'pantry', kw: ['coffee', 'coffee bean', 'tea', 'k-cup', 'espresso'] },
     { id: 'international', name: 'International', loc: 'pantry', kw: ['taco shell', 'taco seasoning', 'curry paste', 'sriracha', 'tahini', 'miso', 'nori', 'coconut milk', 'enchilada sauce', 'refried bean', 'soy sauce'] },
@@ -268,6 +268,7 @@
         categoryId: catIds.has(it.categoryId) ? it.categoryId : 'other',
         tracked: it.tracked !== false,
         location: LOCATIONS.some((l) => l.id === it.location) ? it.location : 'pantry',
+        homeSet: it.homeSet !== false, // items from before 2.7 stay where they are
         qty: num(it.qty),
         open: it.tracked !== false ? fitOpen(it.open, num(it.qty)) : 0,
         unit: str(it.unit, 16),
@@ -338,7 +339,7 @@
 
   const ITEM_INFO = ['name', 'brand', 'categoryId', 'stopId', 'stopSource', 'kroger', 'choices', 'looked', 'codes', 'was'];
   const ITEM_LIST = ['onList', 'listQty', 'inCart', 'auto'];
-  const ITEM_STOCK = ['tracked', 'location', 'qty', 'open', 'unit', 'min', 'asked', 'expiry', 'bought', 'buys'];
+  const ITEM_STOCK = ['tracked', 'location', 'homeSet', 'qty', 'open', 'unit', 'min', 'asked', 'expiry', 'bought', 'buys'];
   const SEED_ORDER = new Map(CATEGORY_SEED.map((c, i) => [c.id, i]));
   const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
   const plainObj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
@@ -539,6 +540,37 @@
   }
 
   const defaultLocation = (catId) => SEED_LOC[catId] || 'pantry';
+
+  // Where an item is probably kept at home, from its name and where Kroger shelves it.
+  // Stores number their freezer aisles too, so a numbered aisle alone settles nothing: it takes
+  // a name that says frozen, or an aisle whose other items are mostly kept in the freezer.
+  const FROZEN_NAME = /\b(?:frozen|ice cream|ice pops?|popsicles?|sorbet|gelato)\b/i;
+  function guessHome(name, categoryId, spot, self) {
+    const base = defaultLocation(categoryId);
+    if (!spot) return base;
+    if (/\b(?:frozen|freezer)\b/i.test(spot.area)) return 'freezer';
+    if (!/^aisle\b/i.test(spot.area)) return base;
+    if (/\bfrozen\b/i.test(spot.product)) return 'freezer';
+    if (base !== 'freezer' || FROZEN_NAME.test(name + ' ' + spot.product)) return base;
+    const stop = peekStop(spot.area, spot.number);
+    const near = stop && stop.id ? state.items.filter((i) => i !== self && i.tracked && i.stopId === stop.id) : [];
+    return near.filter((i) => i.location === 'freezer').length * 2 > near.length ? 'freezer' : 'pantry';
+  }
+
+  // Pantry, Fridge and Freezer buttons. "pick" is told which one was tapped.
+  function homeButtons(label, now, pick) {
+    const box = el('div', { class: 'segmented home-pick', role: 'group', 'aria-label': label });
+    const draw = (loc) => box.replaceChildren(...LOCATIONS.map((l) => el('button', {
+      type: 'button', text: l.name, 'aria-pressed': String(l.id === loc), dataset: { loc: l.id },
+      onclick: () => { pick(l.id); draw(l.id); box.querySelector(`[data-loc="${l.id}"]`).focus({ preventScroll: true }); },
+    })));
+    draw(now);
+    return box;
+  }
+  function setHome(id, loc) {
+    const it = state.items.find((i) => i.id === id);
+    if (it) commit(() => { it.location = loc; it.homeSet = true; });
+  }
   const catById = (id) => state.categories.find((c) => c.id === id);
   const catName = (id) => (catById(id) || { name: 'Other' }).name;
   const stopById = (id) => state.stops.find((s) => s.id === id);
@@ -565,6 +597,7 @@
       categoryId,
       tracked: true,
       location: p.location || defaultLocation(categoryId),
+      homeSet: false, // true once the place was picked or shown: the app stops guessing
       qty: num(p.qty),
       open: 0,
       unit: '',
@@ -846,6 +879,7 @@
     it.stopSource = 'kroger';
     it.kroger = { ...spot, at: toISO(new Date()), label: '' };
     it.choices = [];
+    if (!it.homeSet) it.location = guessHome(it.name, it.categoryId, it.kroger, it);
     return true;
   }
 
@@ -1103,6 +1137,8 @@
       it.tracked = true;
       markBought(it);
       setQty(it, it.qty + 1);
+      it.homeSet = true; // its place is shown below the scan
+      scan.home = it.id;
       return `${it.name}: ${fmtQty(it.qty)} in stock now`;
     }
     if (scan.mode === 'out') {
@@ -1118,7 +1154,7 @@
 
   // ----- The scanner -----
 
-  const scan = { open: false, run: 0, mode: 'list', stream: null, timer: 0, busy: false, paused: false, last: '', lastAt: 0, shown: '', read: null, canvas: null, ctx: null };
+  const scan = { open: false, run: 0, mode: 'list', stream: null, timer: 0, busy: false, paused: false, last: '', lastAt: 0, shown: '', home: '', read: null, canvas: null, ctx: null };
 
   // Loads the bundled barcode reader the first time the scanner is opened.
   let readerLoading = null;
@@ -1173,7 +1209,22 @@
     return 'The camera could not start. Close the scanner and try again, or type the number below.';
   }
 
+  // After a scan adds to the stock: where that item is kept.
+  function drawScanHome() {
+    const box = $('#scan-home');
+    const it = scan.open && scan.home ? state.items.find((i) => i.id === scan.home && i.tracked) : null;
+    box.hidden = !it;
+    if (!it) { box.replaceChildren(); return; }
+    const on = box.querySelector('[aria-pressed="true"]');
+    if (box.dataset.id === it.id && on && on.dataset.loc === it.location) return;
+    box.dataset.id = it.id;
+    box.replaceChildren(el('p', { class: 'keep-q' }, 'Where do you keep ', el('b', { text: it.name }), '?'),
+      homeButtons('Where to keep ' + it.name, it.location, (loc) => setHome(it.id, loc)));
+  }
+
   function setScanMode(mode) {
+    scan.home = '';
+    drawScanHome();
     scan.mode = mode;
     $$('#scan-mode button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
   }
@@ -1187,6 +1238,7 @@
         const cur = keep && keep.host === '#scan-keep' ? keepItem() : null;
         const kept = cur && cur.min > 0 ? { id: cur.id, min: cur.min } : null;
         keep = null;
+        scan.home = '';
         restore(undoSnap);
         // A keep-on-hand number that was just set outlives the undone scan.
         const back = kept ? state.items.find((i) => i.id === kept.id) : null;
@@ -1329,6 +1381,8 @@
     let fresh = false;
     const answer = {};
     closeKeep();
+    scan.home = '';
+    drawScanHome();
     scanFeedback();
     if (!it) {
       let product = null;
@@ -1669,6 +1723,7 @@
       w.unit = w.unit || x.unit;
       w.expiry = x.expiry;
       w.location = x.location;
+      w.homeSet = x.homeSet;
     }
     if (!w.min && x.min) w.min = x.min;
     w.asked = w.asked || x.asked;
@@ -2549,6 +2604,7 @@
     else renderSetup();
     if ($('#past-dialog').open) renderPast();
     drawKeep();
+    drawScanHome();
     drawShare();
   }
 
@@ -2950,6 +3006,7 @@
       markBought(it);
       if (it.tracked) {
         setQty(it, it.qty + bought);
+        it.homeSet = true; // its place is shown on the next screen
         restocked.push(it);
       }
     }
@@ -2988,8 +3045,8 @@
   }
 
   const openText = (it) => (it.open > 0 ? `${it.open} open` : '');
-  // Offered for things counted in packages: they have a unit, and it is not a weight.
-  const canOpen = (it) => it.qty > 0 && (it.open > 0 || (!!it.unit && !byWeight(it)));
+  // Offered for everything in stock that is not sold by weight.
+  const canOpen = (it) => it.qty > 0 && (it.open > 0 || !byWeight(it));
   function openCheck(it) {
     return el('label', { class: 'open-check' },
       el('input', { type: 'checkbox', checked: it.open > 0, 'aria-label': 'One is open: ' + it.name, onchange: (e) => commit(() => { it.open = fitOpen(e.target.checked ? 1 : 0, it.qty); }) }),
@@ -3603,6 +3660,7 @@
     let pick = value && stopById(value) ? value : '';
     if (value === NEW_STOP && wanted) pick = wanted.id || NEW_STOP;
     fillSelect($('#f-stop'), options, pick);
+    if (editing && !editing.locTouched) setFormHome(guessHome($('#f-name').value, $('#f-category').value, editing.spot, null));
   }
 
   // ----- Scanning a barcode for the item being edited -----
@@ -3753,12 +3811,20 @@
   }
 
   // A new item's category and place follow its name until they are picked by hand.
+  function setFormHome(loc) {
+    $('#f-location').value = loc;
+    $('#f-home').replaceChildren(homeButtons('Where you keep it', loc, (id) => {
+      $('#f-location').value = id;
+      editing.locTouched = true;
+      editing.homePicked = true;
+    }));
+  }
+
   function nameChanged() {
     if (!editing || editing.catTouched) return;
     const cat = suggestCategory($('#f-name').value);
     $('#f-category').value = cat;
     fillItemStops($('#f-stop').value);
-    if (!editing.locTouched) $('#f-location').value = defaultLocation(cat);
   }
 
   function openItem(id, preset) {
@@ -3779,12 +3845,13 @@
       oldName: null, // the name Kroger's replaced; kept as an earlier name on Save
       catTouched: !!it,
       locTouched: !!it || !!(preset && preset.location),
+      homePicked: !it && !!(preset && preset.location),
     };
     $('#item-title').textContent = it ? 'Edit item' : 'New item';
     $('#f-name').value = base.name;
     $('#f-brand').value = base.brand;
     fillSelect($('#f-category'), state.categories.map((c) => [c.id, c.name]), base.categoryId);
-    fillSelect($('#f-location'), LOCATIONS.map((l) => [l.id, l.name]), base.location);
+    setFormHome(base.location);
     fillItemStops(stopId);
     krogerNote(stopId && base.stopSource === 'kroger' ? base.kroger : null);
     $('#f-lookup').hidden = !lookupReady();
@@ -3867,7 +3934,8 @@
       it.brand = tidyText($('#f-brand').value, 40);
       it.categoryId = catById(cat) ? cat : 'other';
       it.tracked = $('#f-tracked').checked;
-      it.location = LOCATIONS.some((l) => l.id === $('#f-location').value) ? $('#f-location').value : 'pantry';
+      if (isNew || editing.homePicked) it.location = LOCATIONS.some((l) => l.id === $('#f-location').value) ? $('#f-location').value : 'pantry';
+      if (editing.homePicked || (it.tracked && num($('#f-qty').value) > 0)) it.homeSet = true;
       it.unit = str($('#f-unit').value, 16);
       it.min = num($('#f-min').value);
       if (it.min > 0) it.asked = true;
@@ -3884,6 +3952,7 @@
         it.stopSource = !wantStop ? '' : (fromKroger ? 'kroger' : 'manual');
         it.kroger = fromKroger ? { ...spot, at: toISO(new Date()), label: '' } : null;
         it.choices = [];
+        if (fromKroger && !it.homeSet) it.location = guessHome(name, it.categoryId, it.kroger, it);
       }
 
       // Only act on the list switch if the person changed it; otherwise the low-stock rule decides.
@@ -3922,9 +3991,11 @@
 
   function openPutAway(items, onClose) {
     putAway = { onClose };
-    $('#putaway-list').replaceChildren(...items.map((it) => el('label', { class: 'putaway-row' },
-      el('span', { text: it.name }),
-      el('input', { type: 'date', value: it.expiry, dataset: { id: it.id }, 'aria-label': 'Use-by date for ' + it.name }))));
+    $('#putaway-list').replaceChildren(...items.map((it) => el('div', { class: 'putaway-item' },
+      el('label', { class: 'putaway-row' },
+        el('span', { text: it.name }),
+        el('input', { type: 'date', value: it.expiry, dataset: { id: it.id }, 'aria-label': 'Use-by date for ' + it.name })),
+      homeButtons('Where to keep ' + it.name, it.location, (loc) => setHome(it.id, loc)))));
     const d = $('#putaway-dialog');
     d.addEventListener('close', () => {
       const done = putAway && putAway.onClose;
@@ -4458,9 +4529,7 @@
   $('#f-category').addEventListener('change', () => {
     editing.catTouched = true;
     fillItemStops($('#f-stop').value);
-    if (!editing.locTouched) $('#f-location').value = defaultLocation($('#f-category').value);
   });
-  $('#f-location').addEventListener('change', () => { editing.locTouched = true; });
   $('#f-stop').addEventListener('change', () => {
     // A hand-picked area replaces what Kroger said, so its note no longer applies.
     const value = $('#f-stop').value;

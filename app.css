@@ -759,6 +759,10 @@ dialog .keep-bar { margin-top: 0; }
 
 .open-row > .btn { flex: none; }
 
+.putaway-item { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.putaway-item:first-child { padding-top: 0; border-top: 0; }
+.home-pick button { height: 40px; }
+
 /* ---------- Meals ---------- */
 
 .meal-new { width: 100%; margin: 10px 0 12px; }
