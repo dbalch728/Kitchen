@@ -1,9 +1,10 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.7.0';
+  const APP_VERSION = '2.8.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
+  const FOLDS_KEY = 'kitchen.folds.v1'; // which list sections are folded, on this device only
   const BEFORE_KEY = 'kitchen.before-sharing.v1'; // this phone's data from just before sharing was last turned on
   const SYNC_EVERY = 15000; // while the app is open, how often it asks for the other phones' changes
   const SYNC_SOON = 500; // a change made here is sent this long after the last one
@@ -666,6 +667,7 @@
 
   // Puts an item the app already knows on the grocery list.
   function putOnList(it) {
+    unfold('buy');
     it.onList = true;
     it.inCart = false;
     it.auto = false;
@@ -2636,6 +2638,27 @@
   const bayOf = (it) => (it.stopSource === 'kroger' && it.kroger && it.kroger.bay ? it.kroger.bay : 9999);
   const byShelfOrder = (a, b) => (bayOf(a) - bayOf(b)) || byName(a, b);
 
+  // The two parts of the list that fold away. Something added by hand opens the first one again.
+  const folds = { buy: true, open: false };
+  try {
+    const saved = JSON.parse(localStorage.getItem(FOLDS_KEY)) || {};
+    for (const k of Object.keys(folds)) if (typeof saved[k] === 'boolean') folds[k] = saved[k];
+  } catch (err) { /* the usual setting is used */ }
+  function setFold(key, open) {
+    if (folds[key] === open) return;
+    folds[key] = open;
+    try { localStorage.setItem(FOLDS_KEY, JSON.stringify(folds)); } catch (err) { /* it is only a view setting */ }
+  }
+  const unfold = (key) => setFold(key, true);
+  function foldSection(key, title, count, nodes) {
+    const d = el('details', { class: 'section' },
+      el('summary', { class: 'group', onclick: () => setFold(key, !d.open) }, // runs just before it opens or closes
+        el('span', { text: title }), el('span', { class: 'count', text: String(count) })),
+      nodes);
+    d.open = folds[key];
+    return d;
+  }
+
   function renderList() {
     const body = $('#list-body');
     body.replaceChildren();
@@ -2647,19 +2670,21 @@
       body.append(emptyState('Your list is empty', 'Add items above, or tap the clock button to pick from past items. Items with a keep-on-hand number add themselves when they run low.'));
     }
     const placedIds = new Set();
+    const buy = [];
     for (const s of state.stops) {
       const rows = todo.filter((i) => effectiveStop(i) === s.id).sort(byShelfOrder);
       rows.forEach((i) => placedIds.add(i.id));
-      if (rows.length) body.append(groupHeader(s.name, { pill: true }), card(rows.map(listRow)));
+      if (rows.length) buy.push(groupHeader(s.name, { pill: true }), card(rows.map(listRow)));
     }
     const loose = todo.filter((i) => !placedIds.has(i.id)).sort(byName);
-    if (loose.length) body.append(groupHeader('No area yet'), card(loose.map(listRow)));
+    if (loose.length) buy.push(groupHeader('No area yet'), card(loose.map(listRow)));
+    if (todo.length) body.append(foldSection('buy', 'To buy', todo.length, buy));
     if (cart.length) body.append(groupHeader('In cart', { count: cart.length }), card(cart.map(listRow)));
     const last = state.items.filter((i) => !i.onList && lastOpen(i)).sort(byName);
     if (last.length) {
-      body.append(groupHeader('Open at home', { count: last.length }),
+      body.append(foldSection('open', 'Open at home', last.length, [
         el('p', { class: 'hint', text: 'Your last one is open. Add any you want.' }),
-        card(last.map(openRow)));
+        card(last.map(openRow))]));
     }
 
     const done = $('#done-shopping');
@@ -2766,6 +2791,7 @@
       if (it) {
         putOnList(it);
       } else {
+        unfold('buy');
         it = newItem({ name, categoryId: suggestCategory(name), onList: true });
         state.items.push(it);
       }
@@ -3958,7 +3984,7 @@
       // Only act on the list switch if the person changed it; otherwise the low-stock rule decides.
       if (wantList !== editing.initialOnList) {
         if (wantList) {
-          if (!it.onList) { it.onList = true; it.listQty = isLow(it) ? needQty(it) : 1; }
+          if (!it.onList) { unfold('buy'); it.onList = true; it.listQty = isLow(it) ? needQty(it) : 1; }
           it.auto = false;
         } else {
           takeOffList(it);
