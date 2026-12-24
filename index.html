@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.3.1">
+<link rel="stylesheet" href="app.css?v=2.4.0">
 </head>
 <body>
 
@@ -190,6 +190,7 @@
       <span id="f-codes"></span>
       <button id="f-codes-forget" class="btn small" type="button">Forget</button>
     </div>
+    <ul id="f-code-list" class="code-list" aria-label="Barcodes" hidden></ul>
     <label class="field">Brand (optional)
       <input id="f-brand" type="text" maxlength="40" autocomplete="off" autocapitalize="words">
     </label>
@@ -215,9 +216,12 @@
           <input id="f-qty" type="number" min="0" step="any" inputmode="decimal">
         </label>
         <label class="field">Unit (optional)
-          <input id="f-unit" type="text" maxlength="16" placeholder="cans, lb" autocomplete="off" autocapitalize="none">
+          <input id="f-unit" type="text" maxlength="16" placeholder="box, can, lb" autocomplete="off" autocapitalize="none">
         </label>
       </div>
+      <label class="field">How many of those are open
+        <input id="f-open" type="number" min="0" step="1" inputmode="numeric" placeholder="None">
+      </label>
       <label class="field">Keep on hand (goes on the list below this)
         <input id="f-min" type="number" min="0" step="any" inputmode="decimal" placeholder="Leave blank for never">
       </label>
@@ -451,6 +455,18 @@
   </div>
 </dialog>
 
+<dialog id="pic-dialog" class="pic-dialog" aria-labelledby="pic-name">
+  <div class="dialog-body">
+    <img id="pic-large" alt="" referrerpolicy="no-referrer">
+    <div class="pic-foot">
+      <div>
+        <p id="pic-name" class="pic-name"></p>
+        <p id="pic-brand" class="hint"></p>
+      </div>
+      <button class="btn" type="button">Close</button>
+    </div>
+  </div>
+</dialog>
 <dialog id="choice-dialog" aria-labelledby="choice-title">
   <div class="dialog-body">
     <h2 id="choice-title"></h2>
@@ -479,6 +495,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.3.1"></script>
+<script src="app.js?v=2.4.0"></script>
 </body>
 </html>

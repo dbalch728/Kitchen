@@ -742,6 +742,18 @@ dialog .keep-bar { margin-top: 0; }
 .item-head h2 { flex: 1; min-width: 0; }
 .row-sub .brand { flex-basis: 100%; overflow-wrap: anywhere; }
 
+#f-pic, #i-pic, .scan-status .pic, .past-row .pic-wrap { cursor: pointer; }
+#pic-large { display: block; width: 100%; height: min(92vw, 62vh); object-fit: contain; border-radius: 10px; background: #fff; }
+.pic-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pic-foot > div { flex: 1; min-width: 0; }
+.pic-foot .btn { flex: none; }
+.pic-name, .pic-foot .hint { margin: 0; overflow-wrap: anywhere; }
+.pic-name { font-weight: 600; }
+
+.code-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: 15px; }
+.code-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.code-list a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); font-weight: 600; }
+
 /* ---------- Invites ---------- */
 
 .invite-code { width: min(100%, 264px); margin: 0 auto; border-radius: 10px; overflow: hidden; background: #fff; line-height: 0; }

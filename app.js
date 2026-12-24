@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.3.1';
+  const APP_VERSION = '2.4.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -268,6 +268,7 @@
         tracked: it.tracked !== false,
         location: LOCATIONS.some((l) => l.id === it.location) ? it.location : 'pantry',
         qty: num(it.qty),
+        open: it.tracked !== false ? fitOpen(it.open, num(it.qty)) : 0,
         unit: str(it.unit, 16),
         min: num(it.min),
         asked: !!it.asked || num(it.min) > 0,
@@ -289,6 +290,9 @@
     }
     return s;
   }
+
+  // How many of the packages in stock are open: never more than there are.
+  const fitOpen = (open, qty) => clampInt(open, 0, Math.ceil(qty), 0);
 
   // Earlier names an item still answers to, newest first.
   const WAS_MAX = 5;
@@ -323,7 +327,7 @@
 
   const ITEM_INFO = ['name', 'brand', 'categoryId', 'stopId', 'stopSource', 'kroger', 'choices', 'looked', 'codes', 'was'];
   const ITEM_LIST = ['onList', 'listQty', 'inCart', 'auto'];
-  const ITEM_STOCK = ['tracked', 'location', 'qty', 'unit', 'min', 'asked', 'expiry', 'bought', 'buys'];
+  const ITEM_STOCK = ['tracked', 'location', 'qty', 'open', 'unit', 'min', 'asked', 'expiry', 'bought', 'buys'];
   const SEED_ORDER = new Map(CATEGORY_SEED.map((c, i) => [c.id, i]));
   const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
   const plainObj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
@@ -545,6 +549,7 @@
       tracked: true,
       location: p.location || defaultLocation(categoryId),
       qty: num(p.qty),
+      open: 0,
       unit: '',
       min: 0,
       asked: false,
@@ -588,6 +593,9 @@
   function setQty(it, q) {
     const next = num(q);
     if (it.qty <= 0 && next > 0) it.expiry = ''; // an old date does not apply to new stock
+    // The open package is the one that gets finished first.
+    const gone = Math.max(0, Math.floor(it.qty - next + 1e-9));
+    it.open = fitOpen(Math.max(0, it.open - gone), next);
     it.qty = next;
     syncLowStock(it);
   }
@@ -1155,6 +1163,7 @@
   function setScanStatus(text, undoSnap, it) {
     const p = $('#scan-status');
     const pic = it ? itemPicture(it, 'pic-scan') : null;
+    if (pic) pic.onclick = () => showPicture(pic, it.name, it.brand);
     p.replaceChildren(...(pic ? [pic] : []), el('span', { text }));
     if (undoSnap) {
       p.append(el('button', { class: 'btn small', type: 'button', text: 'Undo', onclick: () => {
@@ -1488,6 +1497,35 @@
     return img;
   }
   const itemPicture = (it, cls, place = '') => (it && it.codes.length ? picture(place + it.id, picIds(it.codes[0]), cls) : null);
+  // A row's picture: a tap shows it bigger.
+  const picButton = (it, pic) => el('button', { class: 'pic-wrap', type: 'button', 'aria-label': 'Bigger picture: ' + it.name, onclick: () => showPicture(pic, it.name, it.brand) }, pic);
+
+  // The picture as large as the screen allows. The small one shows at once and is swapped
+  // for Kroger's large one when that has loaded, or stays if there is none.
+  const PIC_LARGE = 'https://www.kroger.com/product/images/xlarge/front/';
+  let picRun = 0;
+  function showPicture(img, name, brand) {
+    if (!img || img.hidden) return;
+    const run = ++picRun;
+    const big = $('#pic-large');
+    big.src = img.src;
+    big.alt = name;
+    $('#pic-name').textContent = name;
+    $('#pic-brand').textContent = brand || '';
+    $('#pic-brand').hidden = !brand;
+    const large = new Image();
+    large.referrerPolicy = 'no-referrer';
+    large.onload = () => { if (run === picRun) big.src = large.src; };
+    large.src = PIC_LARGE + img.src.split('/').pop();
+    if (scan.open) scan.paused = true; // nothing behind the picture is scanned
+    $('#pic-dialog').showModal();
+  }
+  function pictureClosed() {
+    picRun += 1;
+    $('#pic-large').removeAttribute('src');
+    if (scan.open) scan.paused = false;
+  }
+
   const putPicture = (sel, pic) => $(sel).replaceChildren(...(pic ? [pic] : []));
 
   // ---------- Sharing ----------
@@ -1609,6 +1647,7 @@
     if (x.tracked && x.qty > 0 && (!w.tracked || w.qty <= 0)) {
       w.tracked = true;
       w.qty = x.qty;
+      w.open = x.open;
       w.unit = w.unit || x.unit;
       w.expiry = x.expiry;
       w.location = x.location;
@@ -2568,7 +2607,7 @@
           onchange: () => commit(() => { it.inCart = !it.inCart; }),
         })),
       // The picture opens the item, like its name; it is skipped by screen readers as a duplicate.
-      pic ? el('button', { class: 'pic-wrap', type: 'button', tabindex: '-1', 'aria-hidden': 'true', onclick: () => openItem(it.id) }, pic) : null,
+      pic ? picButton(it, pic) : null,
       el('div', { class: 'row-body' },
         el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
           el('span', { class: 'row-name', text: it.name }),
@@ -2812,14 +2851,15 @@
 
   function pastPic(it) {
     const pic = itemPicture(it, 'pic-row', 'past:');
-    return pic ? el('span', { class: 'pic-wrap' }, pic) : null;
+    // The row itself is one big button, so the picture takes its own taps.
+    return pic ? el('span', { class: 'pic-wrap', onclick: (e) => { e.stopPropagation(); showPicture(pic, it.name, it.brand); } }, pic) : null;
   }
   function pastRow(it, mode) {
     // What the heading already says is left off the line under the name.
     const words = [];
     if (mode === 'recent' && it.bought) words.push(boughtText(it));
     else if (mode !== 'category') words.push(catName(it.categoryId));
-    if (it.tracked && it.qty > 0) words.push(`${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''} in stock`);
+    if (it.tracked && it.qty > 0) words.push(`${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''} in stock${it.open > 0 ? ', ' + openText(it) : ''}`);
     if (brandText(it)) words.unshift(brandText(it));
     const tags = [
       it.tracked && it.qty <= 0 ? tag('Out', 'danger') : null,
@@ -2898,6 +2938,13 @@
     }
   }
 
+  const openText = (it) => (it.open > 0 ? `${it.open} open` : '');
+  // Offered for things counted in packages: they have a unit, and it is not a weight.
+  const canOpen = (it) => it.qty > it.open && !!it.unit && !/^(lbs?|pounds?|oz|ounces?|g|grams?|kg)\.?$/i.test(it.unit);
+  function openOne(it) {
+    commit(() => { it.open = fitOpen(it.open + 1, it.qty); }, { undo: true, message: `${it.name}: ${openText({ open: it.open + 1 })}` });
+  }
+
   function expiryTag(it) {
     if (!(it.qty > 0) || !it.expiry) return null;
     const d = daysUntil(it.expiry);
@@ -2908,15 +2955,17 @@
   function stockRow(it) {
     const pic = itemPicture(it, 'pic-row', 'stock:');
     return el('div', { class: 'row' + (it.qty <= 0 ? ' is-out' : '') },
-      pic ? el('button', { class: 'pic-wrap', type: 'button', tabindex: '-1', 'aria-hidden': 'true', onclick: () => openItem(it.id) }, pic) : null,
-      el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
+      pic ? picButton(it, pic) : null,
+      el('div', { class: 'row-body' }, el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
         el('span', { class: 'row-name', text: it.name }),
         el('span', { class: 'row-sub' },
           brandText(it) ? el('span', { class: 'brand', text: brandText(it) }) : null,
           el('span', { text: catName(it.categoryId) }),
           it.qty <= 0 ? tag('Out', 'danger') : (isLow(it) ? tag('Low', 'warn') : null),
+          it.open > 0 ? tag(openText(it), 'info') : null,
           expiryTag(it),
           it.onList ? tag('On list', 'info') : null)),
+        canOpen(it) ? el('button', { class: 'tag-btn', type: 'button', text: 'Open one', 'aria-label': 'Open one: ' + it.name, onclick: () => openOne(it) }) : null),
       stepper({
         value: it.qty,
         unit: it.unit,
@@ -2963,7 +3012,7 @@
         el('span', { class: 'row-name', text: it.name }),
         el('span', { class: 'row-sub' },
           tag(`${fmtDate(it.expiry)}, ${relDays(d)}`, d < 0 ? 'danger' : 'warn'),
-          el('span', { text: `${locName(it.location)}, ${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''} left` }))),
+          el('span', { text: `${locName(it.location)}, ${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''} left${it.open > 0 ? ', ' + openText(it) : ''}` }))),
       el('button', { class: 'btn small', type: 'button', text: 'Used up', onclick: () => usedUp(it) }));
   }
 
@@ -3282,6 +3331,9 @@
     const old = it && !editing.forgetCodes ? it.codes : [];
     return { it, old, all: old.concat(editing.addCodes.filter((c) => !old.includes(c))) };
   }
+  const KROGER_PAGE = 'https://www.kroger.com/p/p/';
+  // The number as it is printed on the package, without the zeros the app adds in front.
+  const printedCode = (c) => { const n = c.replace(/^0+/, ''); return n.padStart(n.length <= 8 ? 8 : 12, '0'); };
   function drawEditCodes() {
     const { it, old, all } = editCodes();
     const added = all.length > old.length;
@@ -3292,6 +3344,11 @@
       ? `${plural(all.length, 'barcode')} once you save${forgot ? '. The old ones will be forgotten.' : ''}`
       : forgot ? 'Its barcodes will be forgotten when you save.'
       : all.length ? `${plural(all.length, 'barcode')} saved for scanning` : '';
+    $('#f-code-list').hidden = !all.length;
+    $('#f-code-list').replaceChildren(...all.map((c) => el('li', {},
+      el('span', { text: printedCode(c) }),
+      // Labels printed at the meat or deli counter have no page of their own.
+      c.startsWith('002') ? null : el('a', { href: KROGER_PAGE + c.slice(0, 13), target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'View on Kroger: ' + printedCode(c), text: 'View on Kroger' }))));
     const btn = $('#f-codes-forget');
     btn.textContent = scanned ? 'Undo scan' : 'Forget';
     btn.hidden = !scanned && forgot;
@@ -3452,6 +3509,7 @@
     $('#f-onlist').checked = base.onList;
     $('#f-tracked').checked = base.tracked;
     $('#f-qty').value = fmtQty(base.qty);
+    $('#f-open').value = base.open ? String(base.open) : '';
     $('#f-unit').value = base.unit;
     $('#f-min').value = base.min ? fmtQty(base.min) : '';
     $('#f-expiry').value = base.expiry;
@@ -3532,6 +3590,7 @@
       it.min = num($('#f-min').value);
       if (it.min > 0) it.asked = true;
       setQty(it, it.tracked ? $('#f-qty').value : it.qty);
+      it.open = it.tracked ? fitOpen($('#f-open').value, it.qty) : 0;
       const date = $('#f-expiry').value;
       it.expiry = it.tracked && parseISO(date) ? date : '';
 
@@ -4100,6 +4159,10 @@
   $('#f-tracked').addEventListener('change', (e) => { $('#f-stock-fields').hidden = !e.target.checked; });
   $('#f-name').addEventListener('input', () => { nameChanged(); drawUseName(); });
   $('#f-use-name').addEventListener('click', useKrogerName);
+  $('#f-pic').addEventListener('click', () => showPicture($('#f-pic img'), $('#f-name').value, $('#f-brand').value));
+  $('#i-pic').addEventListener('click', () => showPicture($('#i-pic img'), $('#i-name').value, ''));
+  $('#pic-dialog').addEventListener('click', () => $('#pic-dialog').close());
+  $('#pic-dialog').addEventListener('close', pictureClosed);
   $('#f-scan').addEventListener('click', () => openScanner('link'));
   $('#f-category').addEventListener('change', () => {
     editing.catTouched = true;
