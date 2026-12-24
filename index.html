@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.4.0">
+<link rel="stylesheet" href="app.css?v=2.5.0">
 </head>
 <body>
 
@@ -50,6 +50,12 @@
       <button id="stock-add" class="btn primary" type="button">New item</button>
     </div>
     <div id="stock-body"></div>
+  </section>
+
+  <!-- Meals -->
+  <section id="view-meals" class="view" hidden>
+    <button id="meal-add" class="btn primary meal-new" type="button">New meal</button>
+    <div id="meals-body"></div>
   </section>
 
   <!-- Expiring soon -->
@@ -162,6 +168,10 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/></svg>
     <span>Inventory</span>
   </button>
+  <button type="button" data-tab="meals">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11h16v3a6 6 0 0 1-6 6h-4a6 6 0 0 1-6-6zM2 11h20M9 7.5V4.5M12 7.5v-4M15 7.5V4.5"/></svg>
+    <span>Meals</span>
+  </button>
   <button type="button" data-tab="expiring">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
     <span>Expiring</span><b id="badge-expiring" class="badge" hidden></b>
@@ -243,6 +253,43 @@
 </dialog>
 
 <!-- Add or rename a category -->
+<dialog id="meal-dialog" aria-labelledby="meal-title">
+  <form id="meal-form" novalidate>
+    <h2 id="meal-title" tabindex="-1" autofocus>New meal</h2>
+    <p id="m-error" class="error" role="alert" hidden></p>
+    <label class="field">Name
+      <input id="m-name" type="text" maxlength="60" autocomplete="off" autocapitalize="sentences" placeholder="Tacos">
+    </label>
+    <ul id="m-parts" class="meal-parts" aria-label="Items in this meal" hidden></ul>
+    <div class="field">
+      <label for="m-add">Add an item</label>
+      <div class="with-button">
+        <input id="m-add" type="text" maxlength="80" autocomplete="off" autocapitalize="sentences" enterkeyhint="done">
+        <button id="m-add-btn" class="btn" type="button">Add</button>
+      </div>
+      <div id="m-suggest" class="chips"></div>
+    </div>
+    <p class="hint">Amounts use the item’s own unit. Tick Uses only some for things like rice or oil: making the meal marks the package open but does not take one away.</p>
+    <div class="dialog-actions">
+      <button id="m-delete" class="btn danger" type="button">Delete</button>
+      <span class="spacer"></span>
+      <button id="m-cancel" class="btn" type="button">Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="make-dialog" aria-labelledby="make-title">
+  <form id="make-form" novalidate>
+    <h2 id="make-title" tabindex="-1" autofocus></h2>
+    <p class="hint">These come out of your inventory. Untick anything you did not use, or change the amount. Items that run out or get low go on your list.</p>
+    <ul id="make-list" class="meal-parts" aria-label="Items used"></ul>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button id="make-cancel" class="btn" type="button">Cancel</button>
+      <button class="btn primary" type="submit">Made it</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="category-dialog" aria-labelledby="category-title">
   <form id="category-form" novalidate>
     <h2 id="category-title" tabindex="-1" autofocus>Category</h2>
@@ -495,6 +542,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.4.0"></script>
+<script src="app.js?v=2.5.0"></script>
 </body>
 </html>

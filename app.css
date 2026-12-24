@@ -754,6 +754,24 @@ dialog .keep-bar { margin-top: 0; }
 .code-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .code-list a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); font-weight: 600; }
 
+/* ---------- Meals ---------- */
+
+.meal-new { width: 100%; margin: 10px 0 12px; }
+.meal-row > .btn { flex: none; }
+.meal-parts { margin: 0; padding: 0; list-style: none; }
+.meal-part { padding: 10px 0; border-top: 1px solid var(--border); }
+.meal-part:first-child { border-top: 0; padding-top: 0; }
+.meal-part-top, .meal-part-row, .make-row { display: flex; align-items: center; gap: 10px; }
+.meal-part-top { justify-content: space-between; }
+.meal-part-top .row-name, .make-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.meal-part input[type="number"] { flex: none; width: 84px; }
+.meal-part input:disabled { opacity: 0.45; }
+.meal-unit { color: var(--muted); }
+.meal-some { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-left: auto; font-size: 15px; }
+.meal-some input { width: 22px; height: 22px; margin: 0; }
+.make-name { display: grid; gap: 2px; }
+.make-name .is-short { color: var(--danger); }
+
 /* ---------- Invites ---------- */
 
 .invite-code { width: min(100%, 264px); margin: 0 auto; border-radius: 10px; overflow: hidden; background: #fff; line-height: 0; }

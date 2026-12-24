@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.4.0';
+  const APP_VERSION = '2.5.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -47,7 +47,7 @@
   ];
   const SEED_LOC = Object.fromEntries(CATEGORY_SEED.map((c) => [c.id, c.loc]));
   const SEED_STOP = Object.fromEntries(CATEGORY_SEED.filter((c) => c.stop).map((c) => [c.id, c.stop]));
-  const TITLES = { list: 'Grocery list', stock: 'Inventory', expiring: 'Expiring soon', setup: 'Setup' };
+  const TITLES = { list: 'Grocery list', stock: 'Inventory', meals: 'Meals', expiring: 'Expiring soon', setup: 'Setup' };
 
   // ---------- Small helpers ----------
 
@@ -158,6 +158,7 @@
       aliases: {},
       categories: CATEGORY_SEED.map((c) => ({ id: c.id, name: c.name, stopId: idOf[c.stop] || '' })),
       items: [],
+      meals: [],
     };
   }
 
@@ -186,7 +187,7 @@
       throw new Error('Not a Kitchen data file');
     }
     const v1 = !Array.isArray(raw.stops);
-    const s = { schema: 2, settings: {}, stops: [], areaMap: {}, aliases: {}, categories: [], items: [] };
+    const s = { schema: 2, settings: {}, stops: [], areaMap: {}, aliases: {}, categories: [], items: [], meals: [] };
     const set = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
     s.settings.expiringDays = clampInt(set.expiringDays, 1, 60, 7);
     s.settings.lastExport = typeof set.lastExport === 'string' ? set.lastExport : '';
@@ -288,8 +289,18 @@
         buys: Math.max(bought ? 1 : 0, clampInt(it.buys, 0, 99999, 0)),
       });
     }
+
+    const mealIds = new Set();
+    for (const m of Array.isArray(raw.meals) ? raw.meals : []) {
+      const name = m && str(m.name, 60);
+      if (!name || typeof m.id !== 'string' || !m.id || mealIds.has(m.id)) continue;
+      mealIds.add(m.id);
+      s.meals.push({ id: m.id, name, parts: (Array.isArray(m.parts) ? m.parts : []).filter((p) => p && str(p.name, 80)).slice(0, PARTS_MAX).map(cleanPart) });
+    }
     return s;
   }
+  const PARTS_MAX = 60;
+  const cleanPart = (p) => ({ item: str(p.item, 60), name: str(p.name, 80), qty: num(p.qty) || 1, some: !!p.some });
 
   // How many of the packages in stock are open: never more than there are.
   const fitOpen = (open, qty) => clampInt(open, 0, Math.ceil(qty), 0);
@@ -347,6 +358,7 @@
       m['l:' + it.id] = pick(it, ITEM_LIST);
       m['k:' + it.id] = pick(it, ITEM_STOCK);
     }
+    for (const x of s.meals) m['r:' + x.id] = { name: x.name, parts: x.parts };
     return m;
   }
 
@@ -370,6 +382,7 @@
       aliases: {},
       categories: [],
       items: [],
+      meals: ids('r:').sort().map((id) => Object.assign({}, plainObj(t['r:' + id]), { id })),
     };
     // Areas in the saved walking order; any the order does not mention go at the end.
     const stopIds = ids('s:');
@@ -430,8 +443,12 @@
       raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        const s = normalize(parsed);
         sync = cleanSync(parsed.sync);
+        // Meals another phone shared before this one was updated are waiting in the shared records.
+        if (sync.on && !Array.isArray(parsed.meals)) {
+          parsed.meals = Object.keys(sync.truth).filter((k) => k.startsWith('r:')).map((k) => Object.assign({}, plainObj(sync.truth[k]), { id: k.slice(2) }));
+        }
+        const s = normalize(parsed);
         if (sync.on) view = textMap(toMap(s));
         return s;
       }
@@ -1608,6 +1625,7 @@
     state.stops = reuse(state.stops, next.stops);
     state.categories = reuse(state.categories, next.categories);
     state.items = reuse(state.items, next.items);
+    state.meals = reuse(state.meals, next.meals);
     state.areaMap = next.areaMap;
     state.aliases = next.aliases;
     view = textMap(toMap(state));
@@ -1698,6 +1716,7 @@
       const [winner, ...rest] = g.sort(first);
       for (const x of rest) {
         absorbItem(winner, x);
+        for (const m of state.meals) for (const p of m.parts) if (p.item === x.id) p.item = winner.id;
         state.items = state.items.filter((i) => i !== x);
         changed = true;
       }
@@ -1710,7 +1729,7 @@
     syncTimer = setTimeout(() => syncNow(), SYNC_SOON);
   }
   // Areas and categories go first, so an item never arrives before the things it points at.
-  const SEND_ORDER = 'gscomailk';
+  const SEND_ORDER = 'gscomailkr';
   const sendOrder = (a, b) => SEND_ORDER.indexOf(a[0]) - SEND_ORDER.indexOf(b[0]);
 
   // One round trip with the relay: sends what changed here, takes in what changed elsewhere.
@@ -2525,6 +2544,7 @@
     setBadge('#badge-expiring', expiringItems().length);
     if (tab === 'list') renderList();
     else if (tab === 'stock') renderStock();
+    else if (tab === 'meals') renderMeals();
     else if (tab === 'expiring') renderExpiring();
     else renderSetup();
     if ($('#past-dialog').open) renderPast();
@@ -2940,7 +2960,7 @@
 
   const openText = (it) => (it.open > 0 ? `${it.open} open` : '');
   // Offered for things counted in packages: they have a unit, and it is not a weight.
-  const canOpen = (it) => it.qty > it.open && !!it.unit && !/^(lbs?|pounds?|oz|ounces?|g|grams?|kg)\.?$/i.test(it.unit);
+  const canOpen = (it) => it.qty > it.open && !!it.unit && !byWeight(it);
   function openOne(it) {
     commit(() => { it.open = fitOpen(it.open + 1, it.qty); }, { undo: true, message: `${it.name}: ${openText({ open: it.open + 1 })}` });
   }
@@ -2981,6 +3001,238 @@
     const wasOnList = it.onList;
     commit(() => setQty(it, q));
     if (!wasOnList && it.onList) toast(`${it.name} is low, so it was added to your list`);
+  }
+
+  // ---------- Meals ----------
+  //
+  // A meal names the items it takes and how much of each. "some" is for things used a bit
+  // at a time (rice, oil): making the meal opens the package but does not take one away.
+  // A part keeps the item's name as well, so it finds its item again if that was replaced.
+
+  const partItem = (p) => state.items.find((i) => i.id === p.item) || findByName(p.name) || null;
+  const partName = (p) => { const it = partItem(p); return it ? it.name : p.name; };
+  const cents = (n) => Math.round(n * 100) / 100;
+
+  // How much of a part is not at home. Things not kept in inventory are taken as there.
+  function shortBy(p) {
+    const it = partItem(p);
+    if (!it) return p.some ? 1 : p.qty;
+    if (!it.tracked) return 0;
+    if (p.some) return it.qty > 0 ? 0 : 1;
+    return Math.max(0, cents(p.qty - it.qty));
+  }
+
+  function renderMeals() {
+    const body = $('#meals-body');
+    if (!state.meals.length) {
+      body.replaceChildren(emptyState('No meals yet', 'A meal is a group of items you use together. Make one, then tap Make it when you cook and its items come out of your inventory.'));
+      return;
+    }
+    body.replaceChildren(card([...state.meals].sort(byName).map(mealRow)));
+  }
+
+  function mealRow(m) {
+    const short = m.parts.filter((p) => shortBy(p) > 0);
+    const toBuy = short.filter((p) => { const it = partItem(p); return !it || !it.onList; });
+    return el('div', { class: 'row meal-row' },
+      el('div', { class: 'row-body' },
+        el('button', { class: 'row-main', type: 'button', onclick: () => openMeal(m.id) },
+          el('span', { class: 'row-name', text: m.name }),
+          el('span', { class: 'row-sub' },
+            el('span', { text: plural(m.parts.length, 'item') }),
+            short.length ? tag(`Short on ${short.length}`, 'warn') : tag('Have everything', 'info'),
+            short.length ? el('span', { class: 'brand', text: 'Need: ' + short.map(partName).join(', ') }) : null)),
+        toBuy.length ? el('button', { class: 'tag-btn', type: 'button', text: 'Add missing to list', 'aria-label': 'Add missing to list: ' + m.name, onclick: () => buyFor(m.id) }) : null),
+      el('button', { class: 'btn small', type: 'button', text: 'Make it', 'aria-label': 'Make it: ' + m.name, onclick: () => openMake(m.id) }));
+  }
+
+  // The item for a part, made if it no longer exists.
+  function needItem(p) {
+    let it = partItem(p);
+    if (!it) {
+      it = newItem({ name: p.name, categoryId: suggestCategory(p.name) });
+      state.items.push(it);
+    }
+    return it;
+  }
+
+  function buyFor(id) {
+    const m = state.meals.find((x) => x.id === id);
+    if (!m) return;
+    const snap = snapshot();
+    const fresh = [];
+    let added = 0;
+    for (const p of m.parts) {
+      const short = shortBy(p);
+      if (!(short > 0)) continue;
+      const known = !!partItem(p);
+      const it = needItem(p);
+      p.item = it.id;
+      if (!known) fresh.push(it.id);
+      if (it.onList) continue;
+      putOnList(it);
+      it.listQty = Math.max(it.listQty, Math.ceil(short));
+      added += 1;
+    }
+    save();
+    render();
+    toast(`${plural(added, 'item')} added to your list`, snap);
+    fresh.forEach((x) => queueLookup(x, true));
+  }
+
+  // ----- Making a new meal or changing one -----
+
+  let mealDraft = null; // { id, parts } while the form is open
+
+  function openMeal(id) {
+    const m = id ? state.meals.find((x) => x.id === id) : null;
+    if (id && !m) return;
+    mealDraft = { id: m ? m.id : null, parts: m ? m.parts.map((p) => ({ ...p, name: partName(p) })) : [] };
+    $('#meal-title').textContent = m ? 'Edit meal' : 'New meal';
+    $('#m-name').value = m ? m.name : '';
+    $('#m-add').value = '';
+    $('#m-delete').hidden = !m;
+    showError('#m-error', '');
+    drawMealParts();
+    drawMealSuggest();
+    $('#meal-dialog').showModal();
+    $('#meal-dialog').scrollTop = 0;
+  }
+
+  function drawMealParts() {
+    const { parts } = mealDraft;
+    $('#m-parts').hidden = !parts.length;
+    $('#m-parts').replaceChildren(...parts.map((p) => {
+      const it = partItem(p);
+      const qty = el('input', { type: 'number', min: '0', step: 'any', inputmode: 'decimal', value: p.qty ? fmtQty(p.qty) : '', disabled: p.some, 'aria-label': 'Amount: ' + p.name });
+      qty.oninput = () => { p.qty = num(qty.value); };
+      const some = el('input', { type: 'checkbox', checked: p.some, 'aria-label': 'Uses only some: ' + p.name });
+      some.onchange = () => { p.some = some.checked; qty.disabled = p.some; };
+      return el('li', { class: 'meal-part' },
+        el('div', { class: 'meal-part-top' },
+          el('span', { class: 'row-name', text: p.name }),
+          el('button', { class: 'btn small', type: 'button', text: 'Remove', 'aria-label': 'Remove from meal: ' + p.name, onclick: () => { mealDraft.parts = mealDraft.parts.filter((x) => x !== p); drawMealParts(); drawMealSuggest(); } })),
+        el('div', { class: 'meal-part-row' },
+          qty,
+          el('span', { class: 'meal-unit', text: it ? it.unit : '' }),
+          el('label', { class: 'meal-some' }, some, 'Uses only some')));
+    }));
+  }
+
+  function inDraft(it, name) {
+    return mealDraft.parts.some((p) => (it ? partItem(p) === it : sameText(p.name, name)));
+  }
+  function drawMealSuggest() {
+    const q = $('#m-add').value.trim().toLowerCase();
+    const list = !q ? [] : state.items
+      .filter((i) => [i.name, ...i.was].some((n) => n.toLowerCase().includes(q)) && !inDraft(i))
+      .sort((a, b) => (b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q)) || byName(a, b))
+      .slice(0, 6);
+    $('#m-suggest').replaceChildren(...list.map((it) => el('button', { class: 'chip', type: 'button', text: it.name, onclick: () => addPart(it.name) })));
+  }
+  function addPart(raw) {
+    const name = str(raw, 80);
+    if (!name) return;
+    const it = findByName(name);
+    if (!inDraft(it, name)) {
+      if (mealDraft.parts.length >= PARTS_MAX) return showError('#m-error', `A meal can hold ${PARTS_MAX} items.`);
+      mealDraft.parts.push({ item: it ? it.id : '', name: it ? it.name : name, qty: 1, some: false });
+    }
+    $('#m-add').value = '';
+    showError('#m-error', '');
+    drawMealParts();
+    drawMealSuggest();
+  }
+
+  function saveMeal(e) {
+    e.preventDefault();
+    addPart($('#m-add').value); // something typed but not added yet still counts
+    const name = str($('#m-name').value, 60);
+    const fail = (text) => { showError('#m-error', text); $('#meal-dialog').scrollTop = 0; };
+    if (!name) return fail('Enter a name for the meal.');
+    const { id, parts } = mealDraft;
+    if (state.meals.some((m) => m.id !== id && sameText(m.name, name))) return fail('You already have a meal with this name.');
+    if (!parts.length) return fail('Add at least one item.');
+    const blank = parts.find((p) => !p.some && !(p.qty > 0));
+    if (blank) return fail(`Enter how much ${blank.name} it takes, or tick Uses only some.`);
+    const fresh = [];
+    commit(() => {
+      for (const p of parts) {
+        if (!partItem(p)) fresh.push(needItem(p).id);
+        const it = partItem(p);
+        p.item = it.id;
+        p.name = it.name;
+      }
+      let m = id ? state.meals.find((x) => x.id === id) : null;
+      if (!m) { m = { id: uid() }; state.meals.push(m); }
+      m.name = name;
+      m.parts = parts.map(cleanPart);
+    });
+    $('#meal-dialog').close();
+    fresh.forEach((x) => queueLookup(x, true));
+  }
+
+  function deleteMeal() {
+    const m = state.meals.find((x) => x.id === mealDraft.id);
+    $('#meal-dialog').close();
+    if (m) commit(() => { state.meals = state.meals.filter((x) => x !== m); }, { undo: true, message: `Deleted ${m.name}. Its items were kept.` });
+  }
+
+  // ----- Cooking it: the items come out of the inventory -----
+
+  let making = null; // { name, rows } while the screen is open
+
+  function openMake(id) {
+    const m = state.meals.find((x) => x.id === id);
+    if (!m) return;
+    making = { name: m.name, rows: m.parts.map((p) => ({ p: { ...p }, on: !!partItem(p) && partItem(p).tracked })) };
+    $('#make-title').textContent = `Make ${m.name}`;
+    $('#make-list').replaceChildren(...making.rows.map((r) => {
+      const { p } = r;
+      const it = partItem(p);
+      const counted = !!it && it.tracked;
+      const unit = it && it.unit ? ' ' + it.unit : '';
+      const have = !it ? 'No longer in Kitchen, so it is skipped'
+        : !counted ? 'Not kept in your inventory, so it is skipped'
+        : it.qty > 0 ? `You have ${fmtQty(it.qty)}${unit}` : 'You have none';
+      const tick = el('input', { type: 'checkbox', checked: r.on, disabled: !counted, 'aria-label': 'Used: ' + partName(p), onchange: () => { r.on = tick.checked; } });
+      const qty = p.some ? el('span', { class: 'meal-unit', text: 'Some' })
+        : el('input', { type: 'number', min: '0', step: 'any', inputmode: 'decimal', value: fmtQty(p.qty), disabled: !counted, 'aria-label': 'Amount used: ' + partName(p), oninput: () => { p.qty = num(qty.value); } });
+      return el('li', { class: 'meal-part make-row' },
+        el('label', { class: 'check' }, tick),
+        el('div', { class: 'make-name' },
+          el('span', { class: 'row-name', text: partName(p) }),
+          el('span', { class: 'hint' + (counted && shortBy(p) > 0 ? ' is-short' : ''), text: have })),
+        qty);
+    }));
+    $('#make-dialog').showModal();
+    $('#make-dialog').scrollTop = 0;
+  }
+
+  const byWeight = (it) => /^(lbs?|pounds?|oz|ounces?|g|grams?|kg)\.?$/i.test(it.unit);
+
+  function makeMeal(e) {
+    e.preventDefault();
+    const snap = snapshot();
+    let used = 0;
+    let added = 0;
+    for (const { p, on } of making.rows) {
+      const it = on ? partItem(p) : null;
+      if (!it || !it.tracked || (!p.some && !(p.qty > 0))) continue;
+      used += 1;
+      const wasOnList = it.onList;
+      if (!p.some) setQty(it, Math.max(0, cents(it.qty - p.qty)));
+      // Using part of a package means one is open now.
+      if ((p.some || it.qty % 1) && !it.open && !byWeight(it)) it.open = fitOpen(1, it.qty);
+      // Low items were just added by the usual rule. One that ran out goes on even with no number set.
+      if (it.qty <= 0 && !it.onList) putOnList(it);
+      if (!wasOnList && it.onList) added += 1;
+    }
+    $('#make-dialog').close();
+    if (!used) return toast('Nothing was ticked, so nothing changed.');
+    save();
+    render();
+    toast(`${making.name} made. ${added ? plural(added, 'item') + ' added to your list' : 'Nothing needs buying'}.`, snap);
   }
 
   // ----- Expiring soon -----
@@ -4079,7 +4331,7 @@
   async function eraseAll() {
     const ok = await confirmDialog('Erase everything?', sync.on
       ? 'Sharing is on. This erases this phone only and turns sharing off here. The shared list stays as it is for the other phone. The relay settings are kept.'
-      : 'This removes all items, categories and store areas from this device. The Kroger lookup settings are kept.', 'Erase', true);
+      : 'This removes all items, meals, categories and store areas from this device. The Kroger lookup settings are kept.', 'Erase', true);
     if (!ok) return;
     if (sync.on) leaveSharing('');
     const snap = snapshot();
@@ -4123,6 +4375,15 @@
   $('#add-name').addEventListener('input', renderSuggestions);
   $('#done-shopping').addEventListener('click', doneShopping);
   $('#past-open').addEventListener('click', openPast);
+  $('#meal-add').addEventListener('click', () => openMeal(null));
+  $('#meal-form').addEventListener('submit', saveMeal);
+  $('#m-cancel').addEventListener('click', () => $('#meal-dialog').close());
+  $('#m-delete').addEventListener('click', deleteMeal);
+  $('#m-add').addEventListener('input', drawMealSuggest);
+  $('#m-add').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addPart($('#m-add').value); } });
+  $('#m-add-btn').addEventListener('click', () => addPart($('#m-add').value));
+  $('#make-form').addEventListener('submit', makeMeal);
+  $('#make-cancel').addEventListener('click', () => $('#make-dialog').close());
   $('#paste-open').addEventListener('click', () => openPaste(''));
   $('#paste-cancel').addEventListener('click', () => $('#paste-dialog').close());
   $('#paste-back').addEventListener('click', () => { showError('#paste-error', ''); setPasteStep('text'); });
