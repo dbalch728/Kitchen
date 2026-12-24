@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.5.0">
+<link rel="stylesheet" href="app.css?v=2.5.1">
 </head>
 <body>
 
@@ -229,9 +229,7 @@
           <input id="f-unit" type="text" maxlength="16" placeholder="box, can, lb" autocomplete="off" autocapitalize="none">
         </label>
       </div>
-      <label class="field">How many of those are open
-        <input id="f-open" type="number" min="0" step="1" inputmode="numeric" placeholder="None">
-      </label>
+      <label class="switch-row"><span>One is open</span><input id="f-open" type="checkbox"></label>
       <label class="field">Keep on hand (goes on the list below this)
         <input id="f-min" type="number" min="0" step="any" inputmode="decimal" placeholder="Leave blank for never">
       </label>
@@ -542,6 +540,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.5.0"></script>
+<script src="app.js?v=2.5.1"></script>
 </body>
 </html>

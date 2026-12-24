@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.5.0';
+  const APP_VERSION = '2.5.1';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -302,8 +302,8 @@
   const PARTS_MAX = 60;
   const cleanPart = (p) => ({ item: str(p.item, 60), name: str(p.name, 80), qty: num(p.qty) || 1, some: !!p.some });
 
-  // How many of the packages in stock are open: never more than there are.
-  const fitOpen = (open, qty) => clampInt(open, 0, Math.ceil(qty), 0);
+  // Whether one of the packages in stock is open: 1 or 0, and 0 when there are none.
+  const fitOpen = (open, qty) => (qty > 0 ? clampInt(open, 0, 1, 0) : 0);
 
   // Earlier names an item still answers to, newest first.
   const WAS_MAX = 5;
@@ -2960,9 +2960,11 @@
 
   const openText = (it) => (it.open > 0 ? `${it.open} open` : '');
   // Offered for things counted in packages: they have a unit, and it is not a weight.
-  const canOpen = (it) => it.qty > it.open && !!it.unit && !byWeight(it);
-  function openOne(it) {
-    commit(() => { it.open = fitOpen(it.open + 1, it.qty); }, { undo: true, message: `${it.name}: ${openText({ open: it.open + 1 })}` });
+  const canOpen = (it) => it.qty > 0 && (it.open > 0 || (!!it.unit && !byWeight(it)));
+  function openCheck(it) {
+    return el('label', { class: 'open-check' },
+      el('input', { type: 'checkbox', checked: it.open > 0, 'aria-label': 'One is open: ' + it.name, onchange: (e) => commit(() => { it.open = fitOpen(e.target.checked ? 1 : 0, it.qty); }) }),
+      'Open');
   }
 
   function expiryTag(it) {
@@ -2982,10 +2984,9 @@
           brandText(it) ? el('span', { class: 'brand', text: brandText(it) }) : null,
           el('span', { text: catName(it.categoryId) }),
           it.qty <= 0 ? tag('Out', 'danger') : (isLow(it) ? tag('Low', 'warn') : null),
-          it.open > 0 ? tag(openText(it), 'info') : null,
           expiryTag(it),
           it.onList ? tag('On list', 'info') : null)),
-        canOpen(it) ? el('button', { class: 'tag-btn', type: 'button', text: 'Open one', 'aria-label': 'Open one: ' + it.name, onclick: () => openOne(it) }) : null),
+        canOpen(it) ? openCheck(it) : null),
       stepper({
         value: it.qty,
         unit: it.unit,
@@ -3761,7 +3762,7 @@
     $('#f-onlist').checked = base.onList;
     $('#f-tracked').checked = base.tracked;
     $('#f-qty').value = fmtQty(base.qty);
-    $('#f-open').value = base.open ? String(base.open) : '';
+    $('#f-open').checked = base.open > 0;
     $('#f-unit').value = base.unit;
     $('#f-min').value = base.min ? fmtQty(base.min) : '';
     $('#f-expiry').value = base.expiry;
@@ -3842,7 +3843,7 @@
       it.min = num($('#f-min').value);
       if (it.min > 0) it.asked = true;
       setQty(it, it.tracked ? $('#f-qty').value : it.qty);
-      it.open = it.tracked ? fitOpen($('#f-open').value, it.qty) : 0;
+      it.open = it.tracked ? fitOpen($('#f-open').checked ? 1 : 0, it.qty) : 0;
       const date = $('#f-expiry').value;
       it.expiry = it.tracked && parseISO(date) ? date : '';
 

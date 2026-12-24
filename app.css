@@ -754,6 +754,9 @@ dialog .keep-bar { margin-top: 0; }
 .code-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .code-list a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); font-weight: 600; }
 
+.open-check { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; margin: -4px 0 2px; padding-right: 12px; font-size: 14px; }
+.open-check input { width: 20px; height: 20px; margin: 0; }
+
 /* ---------- Meals ---------- */
 
 .meal-new { width: 100%; margin: 10px 0 12px; }
