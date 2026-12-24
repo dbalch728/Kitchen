@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.5.1';
+  const APP_VERSION = '2.6.0';
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -2599,6 +2599,12 @@
     const loose = todo.filter((i) => !placedIds.has(i.id)).sort(byName);
     if (loose.length) body.append(groupHeader('No area yet'), card(loose.map(listRow)));
     if (cart.length) body.append(groupHeader('In cart', { count: cart.length }), card(cart.map(listRow)));
+    const last = state.items.filter((i) => !i.onList && lastOpen(i)).sort(byName);
+    if (last.length) {
+      body.append(groupHeader('Open at home', { count: last.length }),
+        el('p', { class: 'hint', text: 'Your last one is open. Add any you want.' }),
+        card(last.map(openRow)));
+    }
 
     const done = $('#done-shopping');
     done.hidden = !cart.length;
@@ -2610,6 +2616,29 @@
       ? `${plural(unplaced, 'new store area')} went to the end of your layout. Put ${unplaced === 1 ? 'it' : 'them'} in walking order under Setup.`
       : '';
     renderSuggestions();
+  }
+
+  // The last package is open, with no sealed one behind it.
+  const lastOpen = (it) => it.tracked && it.open > 0 && it.qty > 0 && it.qty <= 1;
+
+  // An open item that could be bought: a choice, so it is not part of the list until added.
+  function openRow(it) {
+    const pic = itemPicture(it, 'pic-row');
+    const stop = stopById(effectiveStop(it));
+    const shelf = shelfText(it);
+    return el('div', { class: 'row open-row' },
+      pic ? picButton(it, pic) : null,
+      el('div', { class: 'row-body' }, el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
+        el('span', { class: 'row-name', text: it.name }),
+        el('span', { class: 'row-sub' },
+          brandText(it) ? el('span', { class: 'brand', text: brandText(it) }) : null,
+          el('span', { text: `Have ${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''}` }),
+          el('span', { text: stop ? stop.name : 'No area yet' }),
+          shelf ? el('span', { class: 'shelf', text: shelf }) : null))),
+      el('button', {
+        class: 'btn small', type: 'button', text: 'Add', 'aria-label': 'Add to list: ' + it.name,
+        onclick: () => commit(() => putOnList(it), { undo: true, message: `Added ${it.name} to your list` }),
+      }));
   }
 
   function listRow(it) {

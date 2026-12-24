@@ -757,6 +757,8 @@ dialog .keep-bar { margin-top: 0; }
 .open-check { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; margin: -4px 0 2px; padding-right: 12px; font-size: 14px; }
 .open-check input { width: 20px; height: 20px; margin: 0; }
 
+.open-row > .btn { flex: none; }
+
 /* ---------- Meals ---------- */
 
 .meal-new { width: 100%; margin: 10px 0 12px; }
