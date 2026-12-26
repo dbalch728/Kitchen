@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.9.0'; // sw.js holds the same number
+  const APP_VERSION = '2.10.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -3086,6 +3086,11 @@
     return tag('Use by ' + fmtDate(it.expiry), d <= state.settings.expiringDays ? 'warn' : '');
   }
 
+  function listFromStock(it) {
+    commit(() => putOnList(it), { undo: true, message: `Added ${it.name} to your list` });
+    if (!it.stopId && !it.choices.length && !it.looked) queueLookup(it.id, true);
+  }
+
   function stockRow(it) {
     const pic = itemPicture(it, 'pic-row', 'stock:');
     return el('div', { class: 'row' + (it.qty <= 0 ? ' is-out' : '') },
@@ -3098,7 +3103,9 @@
           it.qty <= 0 ? tag('Out', 'danger') : (isLow(it) ? tag('Low', 'warn') : null),
           expiryTag(it),
           it.onList ? tag('On list', 'info') : null)),
-        canOpen(it) ? openCheck(it) : null),
+        canOpen(it) || !it.onList ? el('div', { class: 'row-acts' },
+          canOpen(it) ? openCheck(it) : null,
+          it.onList ? null : el('button', { class: 'tag-btn', type: 'button', text: 'Add to list', 'aria-label': 'Add to list: ' + it.name, onclick: () => listFromStock(it) })) : null),
       stepper({
         value: it.qty,
         unit: it.unit,
@@ -4697,26 +4704,98 @@
   });
   const within = (ms, promise) => Promise.race([promise, new Promise((resolve, reject) => setTimeout(() => reject(new Error('slow')), ms))]);
 
+  // Looks for a new version and fetches it. Returns what went wrong, or nothing.
+  async function checkVersion() {
+    try {
+      await within(15000, keeper.update());
+      if (keeper.installing && !(await within(30000, fetched(keeper.installing)))) {
+        return 'A new version is still being published. Try again in a few minutes.';
+      }
+    } catch (err) {
+      return 'The app could not check for a new version. Check your connection and try again.';
+    }
+    return '';
+  }
+
   async function reloadApp() {
     if (!keeper) { window.location.reload(); return; }
     const btn = $('#reload-btn');
     btn.disabled = true;
     btn.textContent = 'Checking...';
-    let problem = '';
-    try {
-      await within(15000, keeper.update());
-      if (keeper.installing && !(await within(30000, fetched(keeper.installing)))) {
-        problem = 'A new version is still being published. Try again in a few minutes.';
-      }
-    } catch (err) {
-      problem = 'The app could not check for a new version. Check your connection and try again.';
-    }
+    const problem = await checkVersion();
     if (useUpdate()) return;
     if (!problem) { window.location.reload(); return; }
     btn.disabled = false;
     btn.textContent = 'Reload app';
     toast(problem);
   }
+
+  // ----- Pulling down from the top of a screen -----
+
+  const PULL_FAR = 110; // how far the finger has to travel, so that a quick scroll up is not enough
+  let pull = null; // where the finger went down, while a pull could still be one
+  let refreshing = false;
+  let lastScroll = 0;
+
+  function pullNote(text, far) {
+    const n = $('#pull-note');
+    n.hidden = !text;
+    n.textContent = text;
+    n.classList.toggle('is-far', !!far);
+  }
+  function pullStart(e) {
+    pull = null;
+    if (refreshing || e.touches.length !== 1 || window.scrollY > 0 || Date.now() - lastScroll < 200) return;
+    if (document.querySelector('dialog[open]') || e.target.closest('input, select, textarea, .drag-handle')) return;
+    pull = { x: e.touches[0].clientX, y: e.touches[0].clientY, far: false };
+  }
+  function pullMove(e) {
+    if (!pull) return;
+    const dx = Math.abs(e.touches[0].clientX - pull.x);
+    const dy = e.touches[0].clientY - pull.y;
+    if (e.touches.length !== 1 || window.scrollY > 0 || dy < -10 || (dx > 30 && dx > dy)) { pullStop(); return; }
+    pull.far = dy >= PULL_FAR;
+    pullNote(dy < 40 ? '' : pull.far ? 'Release to refresh' : 'Pull to refresh', pull.far);
+  }
+  function pullStop() {
+    pull = null;
+    if (!refreshing) pullNote('');
+  }
+  function pullEnd() {
+    const go = pull && pull.far;
+    pullStop();
+    if (go) refreshAll();
+  }
+
+  // Gets the other phones' changes and any new version of the app.
+  async function refreshAll() {
+    if (refreshing) return;
+    refreshing = true;
+    pullNote('Refreshing...');
+    // Reloading would lose something half typed or an open screen, so then it only offers the update.
+    const inUse = () => !!document.querySelector('dialog[open]') || !!$('#add-name').value.trim()
+      || !!(document.activeElement && document.activeElement.matches('input, select, textarea'));
+    try {
+      for (let i = 0; syncBusy && i < 80; i++) await new Promise((r) => setTimeout(r, 200));
+      const [synced, problem] = await Promise.all([sync.on ? syncNow() : true, keeper ? checkVersion() : '']);
+      if (!keeper && !inUse()) { window.location.reload(); return; }
+      if (keeper && keeper.waiting) {
+        if (!inUse() && useUpdate()) return;
+        drawUpdate();
+        toast('A new version is ready. Tap Update now when you are done here.');
+      } else if (problem) toast(problem);
+      else if (!synced) toast('The other phones\u2019 changes could not be fetched. Check your connection and try again.');
+      else if (!undoShowing()) toast('Up to date');
+    } finally {
+      refreshing = false;
+      pullNote('');
+    }
+  }
+  document.addEventListener('touchstart', pullStart, { passive: true });
+  document.addEventListener('touchmove', pullMove, { passive: true });
+  document.addEventListener('touchend', pullEnd);
+  document.addEventListener('touchcancel', pullStop);
+  window.addEventListener('scroll', () => { lastScroll = Date.now(); }, { passive: true });
 
   async function keepCopy() {
     if (!offline) return;

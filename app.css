@@ -42,7 +42,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; overscroll-behavior-y: contain; }
 
 body {
   margin: 0;
@@ -765,6 +765,13 @@ dialog .keep-bar { margin-top: 0; }
 
 .update-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0 14px; padding: 8px 8px 8px 14px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--accent-soft); font-weight: 600; }
 .update-bar[hidden] { display: none; }
+
+.row-acts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.row-acts .open-check { margin: 0; }
+.row-acts .tag-btn { margin: 3px 0; }
+
+.pull-note { position: fixed; top: calc(env(safe-area-inset-top) + 14px); left: 50%; z-index: 40; transform: translateX(-50%); padding: 8px 16px; border: 1px solid var(--accent); border-radius: 999px; background: var(--surface); color: var(--accent); font-size: 14px; font-weight: 600; white-space: nowrap; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2); pointer-events: none; }
+.pull-note.is-far { background: var(--accent); color: var(--on-accent); }
 
 /* ---------- Meals ---------- */
 
