@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.8.0';
+  const APP_VERSION = '2.9.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -3444,7 +3444,7 @@
     $('#last-export').textContent = state.settings.lastExport
       ? 'Last backup saved ' + new Date(state.settings.lastExport).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) + '.'
       : 'No backup saved yet.';
-    $('#app-version').textContent = `Version ${APP_VERSION}. ${plural(state.items.length, 'item')} stored on this device.`;
+    $('#app-version').textContent = `Version ${APP_VERSION}. ${plural(state.items.length, 'item')} stored on this device.${navigator.serviceWorker && navigator.serviceWorker.controller ? ' The app is saved here too, so it opens without a signal.' : ''}`;
   }
 
   function moveStop(id, dir) {
@@ -4665,7 +4665,81 @@
     renderLater = false;
     setTimeout(render, 0);
   });
-  $('#reload-btn').addEventListener('click', () => window.location.reload());
+
+  // ---------- Opening without a signal, and updates ----------
+  //
+  // sw.js keeps a copy of the app on this device. A newer version is fetched in the background
+  // and waits until it is asked for, or until the app is next closed and opened.
+
+  const offline = navigator.serviceWorker;
+  let keeper = null; // the registration of sw.js
+  let switching = false; // true once the person asked for the new version
+  let lastCheck = Date.now();
+
+  function drawUpdate() {
+    $('#update-bar').hidden = !(keeper && keeper.waiting && offline.controller);
+  }
+  function useUpdate() {
+    if (!keeper || !keeper.waiting) return false;
+    switching = true;
+    keeper.waiting.postMessage('use-now');
+    setTimeout(() => window.location.reload(), 4000); // in case the switch is not announced
+    return true;
+  }
+  // Resolves once a version being fetched is ready (true) or was given up on (false).
+  const fetched = (worker) => new Promise((resolve) => {
+    const look = () => {
+      if (worker.state === 'redundant') resolve(false);
+      else if (worker.state !== 'installing') resolve(true);
+    };
+    worker.addEventListener('statechange', look);
+    look();
+  });
+  const within = (ms, promise) => Promise.race([promise, new Promise((resolve, reject) => setTimeout(() => reject(new Error('slow')), ms))]);
+
+  async function reloadApp() {
+    if (!keeper) { window.location.reload(); return; }
+    const btn = $('#reload-btn');
+    btn.disabled = true;
+    btn.textContent = 'Checking...';
+    let problem = '';
+    try {
+      await within(15000, keeper.update());
+      if (keeper.installing && !(await within(30000, fetched(keeper.installing)))) {
+        problem = 'A new version is still being published. Try again in a few minutes.';
+      }
+    } catch (err) {
+      problem = 'The app could not check for a new version. Check your connection and try again.';
+    }
+    if (useUpdate()) return;
+    if (!problem) { window.location.reload(); return; }
+    btn.disabled = false;
+    btn.textContent = 'Reload app';
+    toast(problem);
+  }
+
+  async function keepCopy() {
+    if (!offline) return;
+    offline.addEventListener('controllerchange', () => {
+      if (switching) window.location.reload();
+      else { drawUpdate(); render(); }
+    });
+    try {
+      keeper = (await offline.register('sw.js', { updateViaCache: 'none' })) || null;
+    } catch (err) { return; } // the app still works, it just needs a signal to open
+    if (!keeper) return;
+    const watch = () => { if (keeper.installing) keeper.installing.addEventListener('statechange', drawUpdate); };
+    keeper.addEventListener('updatefound', watch);
+    watch();
+    drawUpdate();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !keeper || Date.now() - lastCheck < 60000) return;
+    lastCheck = Date.now();
+    keeper.update().catch(() => {});
+  });
+  $('#reload-btn').addEventListener('click', reloadApp);
+  $('#update-now').addEventListener('click', useUpdate);
 
   // Pick up changes made in another tab, and refresh dates after the app was in the background.
   window.addEventListener('storage', (e) => {
@@ -4683,5 +4757,6 @@
   fillBrands();
   if (sync.on) syncNow();
   takeInviteLink();
+  keepCopy();
   if (loadProblem) toast('Saved data could not be read, so the app started empty. Restore a backup under Setup.');
 })();

@@ -14,13 +14,14 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.8.0">
+<link rel="stylesheet" href="app.css?v=2.9.0">
 </head>
 <body>
 
 <header class="topbar"><div class="topbar-in"><h1 id="view-title">Grocery list</h1><button id="share-chip" class="share-chip" type="button" aria-label="Sharing status. Opens Setup." hidden></button></div></header>
 
 <main>
+  <div id="update-bar" class="update-bar" role="status" hidden><span>Update ready</span><button id="update-now" class="btn small" type="button">Update now</button></div>
   <!-- Grocery list -->
   <section id="view-list" class="view">
     <form id="add-form" class="add-form" autocomplete="off">
@@ -150,7 +151,7 @@
     <p id="last-export" class="hint"></p>
 
     <h2 class="group">App</h2>
-    <p class="hint">Reload after new app files have been uploaded to pick up the new version. Your data is kept.</p>
+    <p class="hint">Checks for a new version and reloads the app. Your data is kept.</p>
     <div class="button-row">
       <button id="reload-btn" class="btn" type="button">Reload app</button>
       <button id="erase-btn" class="btn danger" type="button">Erase everything</button>
@@ -542,6 +543,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.8.0"></script>
+<script src="app.js?v=2.9.0"></script>
 </body>
 </html>
