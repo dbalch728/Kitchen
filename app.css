@@ -378,6 +378,27 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .add-find .hint { margin: 0; }
 .find-head { display: flex; align-items: center; justify-content: space-between; }
 .find-head h2 { margin: 0; font-size: 17px; }
+.find-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding-right: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.find-row .cart-option { flex: 1 1 190px; min-width: 0; border: 0; background: none; }
+.find-row > .stepper, .find-row > .find-add { flex: none; margin: 8px 0 8px auto; }
+#product-link { color: var(--accent); }
+.product-pic:empty { display: none; }
+.pic-product { display: block; width: 100%; height: 38vh; object-fit: contain; border-radius: 10px; background: #fff; }
+.product-price { display: flex; align-items: center; gap: 8px; margin: 0; }
+.product-price:empty { display: none; }
+.product-price .price { font-size: 20px; }
+.product-facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; }
+.product-facts dt { color: var(--muted); }
+.product-facts dd { margin: 0; overflow-wrap: anywhere; }
 .find-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .find-tags:empty { display: none; }
 .price { display: inline-flex; gap: 6px; font-size: 15px; font-weight: 600; }
@@ -692,11 +713,12 @@ textarea {
 
 /* ---------- Kroger cart ---------- */
 
-.price-slot { color: var(--text); }
+.price-slot { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; color: var(--text); }
 .price-slot:empty { display: none; }
 .price-slot .price { font-size: 14px; }
 .list-total { margin: 12px 4px 0; }
 .list-total p { margin: 0; }
+.list-save { display: flex; justify-content: space-between; }
 .list-total p:first-child { display: flex; justify-content: space-between; font-size: 17px; }
 .list-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .list-tools .btn { flex: 1 1 auto; }

@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.17.0">
+<link rel="stylesheet" href="app.css?v=2.18.0">
 </head>
 <body>
 
@@ -485,6 +485,21 @@
   </div>
 </dialog>
 
+<dialog id="product-dialog" aria-labelledby="product-name">
+  <div class="dialog-body">
+    <div id="product-pic" class="product-pic"></div>
+    <h2 id="product-name" tabindex="-1" autofocus></h2>
+    <p id="product-price" class="product-price"></p>
+    <dl id="product-facts" class="product-facts"></dl>
+    <p class="hint">Price and stock are what Kroger shows now for your store. <a id="product-link" target="_blank" rel="noopener noreferrer">View on Kroger</a></p>
+    <div class="dialog-actions">
+      <button id="product-close" class="btn" type="button">Close</button>
+      <span class="spacer"></span>
+      <div id="product-do"></div>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="past-dialog" aria-labelledby="past-title">
   <div class="dialog-body">
     <div class="past-top">
@@ -637,6 +652,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.17.0"></script>
+<script src="app.js?v=2.18.0"></script>
 </body>
 </html>
