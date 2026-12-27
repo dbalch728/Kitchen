@@ -842,6 +842,13 @@ dialog .keep-bar { margin-top: 0; }
 /* ---------- Meals ---------- */
 
 .meal-new { width: 100%; margin: 10px 0 12px; }
+.idea-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 14px; }
+.ideas-input { display: grid; gap: 10px; }
+.ideas-input .hint { margin: 0; }
+.ask-done { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-weight: 600; }
+.ask-more > summary { min-height: 44px; padding: 10px 0; color: var(--accent); font-weight: 600; cursor: pointer; }
+.ask-more pre { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 14px; -webkit-user-select: text; user-select: text; }
+.meal-part > .hint { margin: 6px 0 0; }
 .meal-row > .btn { flex: none; }
 .meal-parts { margin: 0; padding: 0; list-style: none; }
 .meal-part { padding: 10px 0; border-top: 1px solid var(--border); }

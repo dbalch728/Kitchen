@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.18.0'; // sw.js holds the same number
+  const APP_VERSION = '2.19.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -2624,6 +2624,7 @@
     if ($('#past-dialog').open) renderPast();
     if ($('#product-dialog').open) drawProduct();
     if ($('#mpick-dialog').open) drawPick();
+    if ($('#ideas-dialog').open) drawIdeas();
     drawKeep();
     drawScanHome();
     drawShare();
@@ -3567,16 +3568,206 @@
     fresh.forEach((x) => queueLookup(x, true));
   }
 
+  // ---------- Meal ideas from an AI app ----------
+  //
+  // The app talks to no AI itself. It writes a question that is shared or copied by hand,
+  // and reads the reply when it is pasted back.
+
+  const IDEA_LINE = 'item | amount | unit';
+  const IDEA_NAME = '(name of the meal)';
+
+  function ideaQuestion(note) {
+    const have = state.items.filter((i) => i.tracked && i.qty > 0)
+      .sort((a, b) => (a.expiry || '9').localeCompare(b.expiry || '9') || byName(a, b));
+    return [
+      'Suggest 3 meals I can cook at home, using mostly what I have. Use what expires soonest first, and do not use fresh food that is past its date.',
+      ...(note ? ['Also: ' + note] : []),
+      '',
+      'Give short cooking steps for each meal. Then, at the end of your reply, list each meal once more in exactly this layout, so that my app can read it:',
+      '',
+      'MEAL: ' + IDEA_NAME,
+      '- ' + IDEA_LINE,
+      '',
+      'In that layout, for things I have, use the exact name and unit from my list, and a plain number for the amount, such as 0.5. For things used a little at a time, such as oil, spices or rice, write "some" as the amount. Include what I would need to buy.',
+      '',
+      `Today is ${toISO(new Date())}. What I have:`,
+      ...have.map((i) => `- ${i.name}: ${fmtQty(i.qty)}${i.unit ? ' ' + i.unit : ''}${i.open > 0 ? ', ' + openText(i) : ''}${i.expiry ? ', expires ' + i.expiry : ''}`),
+    ].join('\n');
+  }
+
+  const askText = () => ideaQuestion(str($('#ask-note').value, 200));
+
+  function openAsk() {
+    const any = state.items.some((i) => i.tracked && i.qty > 0);
+    $('#ask-empty').hidden = any;
+    $('#ask-share').hidden = !navigator.share;
+    $('#ask-copy').className = 'btn' + (navigator.share ? '' : ' primary');
+    $('#ask-done').hidden = true;
+    $('#ask-more').open = false;
+    $('#ask-preview').textContent = askText();
+    $('#ask-dialog').showModal();
+    $('#ask-dialog').scrollTop = 0;
+  }
+
+  function askSaid(text) {
+    $('#ask-done').hidden = false;
+    $('#ask-done').textContent = text;
+  }
+
+  async function shareAsk() {
+    try {
+      await navigator.share({ text: askText() });
+      askSaid('When you have an answer, copy it, come back here and tap Paste a meal.');
+    } catch (err) {
+      if (err.name !== 'AbortError') askSaid('Sharing did not work. Tap Copy, then paste it into your AI app.');
+    }
+  }
+
+  async function copyAsk() {
+    try {
+      await navigator.clipboard.writeText(askText());
+      askSaid('Copied. Paste it into your AI app. Then copy its answer, come back here and tap Paste a meal.');
+    } catch (err) {
+      $('#ask-more').open = true;
+      askSaid('Copying did not work. Press and hold the text below to copy it.');
+    }
+  }
+
+  // ----- Reading the reply -----
+
+  // "1/2", "1 1/2", "\u00bd", "2-3" (the larger) or 0.5; null for "some" and "to taste".
+  function ideaAmount(raw) {
+    const t = String(raw).replace(/([\d]*)\s*([\u00bc\u00bd\u00be\u2153\u2154])/g, (all, whole, f) => String(num(whole) + { '\u00bc': 0.25, '\u00bd': 0.5, '\u00be': 0.75, '\u2153': 0.33, '\u2154': 0.67 }[f])).trim();
+    const one = (x) => {
+      const m = /^(?:(\d+)\s+)?(\d+)\s*\/\s*(\d+)$/.exec(x);
+      if (m) return Number(m[3]) ? num(m[1]) + Number(m[2]) / Number(m[3]) : 0;
+      return /^\d*\.?\d+$/.test(x) ? Number(x) : 0;
+    };
+    const n = Math.max(...t.replace(/^(about|approx\.?|~)\s*/i, '').split(/\s*(?:-|\u2013|to)\s*/).map(one));
+    return n > 0 && n < 1000 ? Math.max(0.01, Math.round(n * 100) / 100) : null;
+  }
+
+  const UNIT_WORDS = { lb: 'lb', lbs: 'lb', pound: 'lb', pounds: 'lb', oz: 'oz', ounce: 'oz', ounces: 'oz' };
+  const unitWord = (u) => {
+    const t = String(u).toLowerCase().replace(/[^a-z ]/g, '').trim();
+    return UNIT_WORDS[t] || (t.length > 3 ? t.replace(/(x|ch|sh|s)es$/, '$1').replace(/([^s])s$/, '$1') : t.replace(/^(\w{2,})s$/, '$1'));
+  };
+  // Words for a whole package or a single one, as this app counts.
+  const WHOLE = new Set(['', 'item', 'each', 'ct', 'count', 'piece', 'whole', 'can', 'jar', 'box', 'bag', 'bottle', 'package', 'pkg', 'pack', 'packet', 'carton', 'loaf', 'bunch', 'head', 'tub', 'container', 'stick', 'unit', 'na', 'none']);
+
+  // One line of a meal, tied to an item already kept when the name is the same but for case, marks or word endings.
+  function ideaPart(rawName, rawQty, rawUnit) {
+    const name = str(rawName.replace(/[*_`]/g, '').replace(/^\[.\]\s*/, ''), NAME_MAX);
+    if (!name) return null;
+    const words = wordsOf(name).sort().join(' ');
+    const same = words ? state.items.filter((i) => wordsOf(i.name).sort().join(' ') === words) : [];
+    const it = findByName(name) || (same.length === 1 ? same[0] : null);
+    const said = str(rawUnit.replace(/[*_`]/g, ''), 30);
+    const from = unitWord(said);
+    let qty = ideaAmount(rawQty);
+    const spoken = [str(rawQty, 20), said].filter(Boolean).join(' ');
+    let note = '';
+    if (qty != null) {
+      const to = it ? unitWord(it.unit) : '';
+      if (from === 'oz' && to === 'lb') qty = Math.max(0.01, Math.round((qty / 16) * 100) / 100);
+      else if (from === 'lb' && to === 'oz') qty *= 16;
+      else if (from !== to && !(WHOLE.has(from) && (WHOLE.has(to) || from === ''))) { qty = null; note = `The recipe says ${spoken}.`; }
+    }
+    if (!it) note = [note, 'Not one of your items yet.'].filter(Boolean).join(' ');
+    return { item: it ? it.id : '', name: it ? it.name : name, qty: qty == null ? 1 : qty, some: qty == null, note };
+  }
+
+  // The meals in a pasted reply: lines "MEAL: name", each followed by "item | amount | unit".
+  function readIdeas(text) {
+    const found = [];
+    let meal = null;
+    for (const raw of String(text).slice(0, 60000).split(/\r?\n/)) {
+      const line = raw.replace(/\u00a0/g, ' ').trim();
+      const head = /^[\s#>*_\-\d.)]*meal(?:\s*\d+)?[*_\s]*:[*_\s]*(.+)$/i.exec(line);
+      if (head) {
+        const name = str(head[1].replace(/[*_`#]/g, ''), 60);
+        meal = name === IDEA_NAME || !name ? null : { name, parts: [] }; // the question itself, pasted along
+        if (meal) found.push(meal);
+        continue;
+      }
+      if (!meal || !line.includes('|')) continue;
+      const cells = line.replace(/^[-*\u2022\s]*\|?/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+      if (cells.every((c) => /^[-:\s]*$/.test(c)) || /^(item|ingredient)s?$/i.test(cells[0].replace(/[*_]/g, ''))) continue;
+      const part = ideaPart(cells[0], cells[1] || '', cells[2] || '');
+      if (part && meal.parts.length < PARTS_MAX && !meal.parts.some((p) => sameText(p.name, part.name))) meal.parts.push(part);
+    }
+    // A meal named twice counts once, with the longer list.
+    const out = [];
+    for (const m of found.filter((x) => x.parts.length)) {
+      const i = out.findIndex((x) => sameText(x.name, m.name));
+      if (i < 0) out.push(m);
+      else if (m.parts.length > out[i].parts.length) out[i] = m;
+    }
+    return out.slice(0, 20);
+  }
+
+  let ideas = []; // the meals read from the last reply, until the screen closes
+
+  function openIdeas() {
+    ideas = [];
+    $('#ideas-text').value = '';
+    $('#ideas-clip').hidden = !(navigator.clipboard && navigator.clipboard.readText);
+    showError('#ideas-error', '');
+    drawIdeas();
+    $('#ideas-dialog').showModal();
+    $('#ideas-dialog').scrollTop = 0;
+  }
+
+  function findIdeas() {
+    ideas = readIdeas($('#ideas-text').value);
+    showError('#ideas-error', ideas.length ? '' : !$('#ideas-text').value.trim() ? 'Paste the answer first.'
+      : 'No meals could be read. Copy the whole answer, down to the lines that start with MEAL. If there are none, ask the AI to "list the meals again in the layout I asked for".');
+    drawIdeas();
+    if (ideas.length) $('#ideas-title').scrollIntoView({ block: 'start' });
+  }
+
+  async function clipIdeas() {
+    try {
+      $('#ideas-text').value = await navigator.clipboard.readText();
+    } catch (err) {
+      showError('#ideas-error', 'The app could not read what you copied. Press and hold in the box, then tap Paste.');
+      return;
+    }
+    findIdeas();
+  }
+
+  const ideaSaved = (m) => state.meals.some((x) => sameText(x.name, m.name));
+
+  function drawIdeas() {
+    $('#ideas-input').hidden = ideas.length > 0;
+    $('#ideas-find').hidden = ideas.length > 0;
+    $('#ideas-again').hidden = !ideas.length;
+    $('#ideas-list').hidden = !ideas.length;
+    $('#ideas-list').replaceChildren(!ideas.length ? '' : card(ideas.map((m) => {
+      const short = m.parts.filter((p) => !partItem(p) || shortBy(p) > 0);
+      const saved = ideaSaved(m);
+      return el('div', { class: 'row meal-row' },
+        el('div', { class: 'row-body' }, el('div', { class: 'row-main' },
+          el('span', { class: 'row-name', text: m.name }),
+          el('span', { class: 'row-sub' },
+            el('span', { text: plural(m.parts.length, 'item') }),
+            short.length ? tag(`Short on ${short.length}`, 'warn') : tag('Have everything', 'info'),
+            short.length ? el('span', { class: 'brand', text: 'Need: ' + short.map(partName).join(', ') }) : null))),
+        el('button', { class: 'btn small', type: 'button', text: saved ? 'Saved' : 'Review', disabled: saved, 'aria-label': (saved ? 'Saved: ' : 'Review: ') + m.name, onclick: () => openMeal(null, m) }));
+    })));
+  }
+
   // ----- Making a new meal or changing one -----
 
   let mealDraft = null; // { id, parts } while the form is open
 
-  function openMeal(id) {
+  // With an idea, the form starts out filled in from it and is not saved until Save.
+  function openMeal(id, idea) {
     const m = id ? state.meals.find((x) => x.id === id) : null;
     if (id && !m) return;
-    mealDraft = { id: m ? m.id : null, parts: m ? m.parts.map((p) => ({ ...p, name: partName(p) })) : [] };
+    mealDraft = { id: m ? m.id : null, parts: m ? m.parts.map((p) => ({ ...p, name: partName(p) })) : idea ? idea.parts.map((p) => ({ ...p })) : [] };
     $('#meal-title').textContent = m ? 'Edit meal' : 'New meal';
-    $('#m-name').value = m ? m.name : '';
+    $('#m-name').value = m ? m.name : idea ? idea.name : '';
     $('#m-add').value = '';
     $('#m-delete').hidden = !m;
     showError('#m-error', '');
@@ -3602,7 +3793,8 @@
         el('div', { class: 'meal-part-row' },
           qty,
           el('span', { class: 'meal-unit', text: it ? it.unit : '' }),
-          el('label', { class: 'meal-some' }, some, 'Uses only some')));
+          el('label', { class: 'meal-some' }, some, 'Uses only some')),
+        p.note ? el('p', { class: 'hint', text: p.note }) : null);
     }));
   }
 
@@ -5249,6 +5441,16 @@
   $('#m-add').addEventListener('input', drawMealSuggest);
   $('#m-add').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addPart($('#m-add').value); } });
   $('#product-close').addEventListener('click', () => $('#product-dialog').close());
+  $('#ask-open').addEventListener('click', openAsk);
+  $('#ask-note').addEventListener('input', () => { $('#ask-preview').textContent = askText(); $('#ask-done').hidden = true; });
+  $('#ask-share').addEventListener('click', shareAsk);
+  $('#ask-copy').addEventListener('click', copyAsk);
+  $('#ask-close').addEventListener('click', () => $('#ask-dialog').close());
+  $('#ideas-open').addEventListener('click', openIdeas);
+  $('#ideas-close').addEventListener('click', () => $('#ideas-dialog').close());
+  $('#ideas-find').addEventListener('click', findIdeas);
+  $('#ideas-clip').addEventListener('click', clipIdeas);
+  $('#ideas-again').addEventListener('click', () => { ideas = []; $('#ideas-text').value = ''; drawIdeas(); });
   $('#m-pick').addEventListener('click', openPick);
   $('#mpick-search').addEventListener('input', drawPick);
   $$('#mpick-filter button').forEach((b) => b.addEventListener('click', () => { mealPick.loc = b.dataset.loc; drawPick(); }));

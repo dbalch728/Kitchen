@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.18.0">
+<link rel="stylesheet" href="app.css?v=2.19.0">
 </head>
 <body>
 
@@ -59,6 +59,10 @@
   <!-- Meals -->
   <section id="view-meals" class="view" hidden>
     <button id="meal-add" class="btn primary meal-new" type="button">New meal</button>
+    <div class="idea-buttons">
+      <button id="ask-open" class="btn" type="button">Ask an AI</button>
+      <button id="ideas-open" class="btn" type="button">Paste a meal</button>
+    </div>
     <div id="meals-body"></div>
   </section>
 
@@ -500,6 +504,49 @@
   </div>
 </dialog>
 
+<dialog id="ask-dialog" aria-labelledby="ask-title">
+  <div class="dialog-body">
+    <h2 id="ask-title" tabindex="-1" autofocus>Ask an AI for meals</h2>
+    <p class="hint">Send a question with what you have to an AI app you use, such as ChatGPT, Claude, Gemini or Copilot.</p>
+    <p id="ask-empty" class="hint" hidden>Your inventory is empty, so the ideas will be general ones.</p>
+    <label class="field">Anything to add? (optional)
+      <input id="ask-note" type="text" maxlength="200" autocomplete="off" autocapitalize="sentences" placeholder="Quick, no pork, for 4 people">
+    </label>
+    <p class="hint">It includes item names, amounts and expiry dates. Check the answer yourself for allergies and food safety.</p>
+    <p id="ask-done" class="ask-done" role="status" hidden></p>
+    <details id="ask-more" class="ask-more">
+      <summary>See what is sent</summary>
+      <pre id="ask-preview"></pre>
+    </details>
+    <div class="dialog-actions">
+      <button id="ask-close" class="btn" type="button">Close</button>
+      <span class="spacer"></span>
+      <button id="ask-copy" class="btn" type="button">Copy</button>
+      <button id="ask-share" class="btn primary" type="button">Share</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="ideas-dialog" aria-labelledby="ideas-title">
+  <div class="dialog-body">
+    <h2 id="ideas-title" tabindex="-1" autofocus>Paste a meal</h2>
+    <p id="ideas-error" class="error" role="alert" hidden></p>
+    <div id="ideas-input" class="ideas-input">
+      <p class="hint">Copy the AI’s whole answer, then paste it here.</p>
+      <button id="ideas-clip" class="btn" type="button">Paste what I copied</button>
+      <textarea id="ideas-text" rows="8" aria-label="The answer from the AI" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
+    </div>
+    <div id="ideas-list" hidden></div>
+    <button id="ideas-again" class="btn" type="button" hidden>Paste a different answer</button>
+    <p class="hint">Only the meal and its items are kept. The cooking steps stay in your AI app.</p>
+    <div class="dialog-actions">
+      <button id="ideas-close" class="btn" type="button">Close</button>
+      <span class="spacer"></span>
+      <button id="ideas-find" class="btn primary" type="button">Find meals</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="past-dialog" aria-labelledby="past-title">
   <div class="dialog-body">
     <div class="past-top">
@@ -652,6 +699,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.18.0"></script>
+<script src="app.js?v=2.19.0"></script>
 </body>
 </html>
