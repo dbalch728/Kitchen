@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.13.0'; // sw.js holds the same number
+  const APP_VERSION = '2.14.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -2715,6 +2715,7 @@
       ? `${plural(unplaced, 'new store area')} went to the end of your layout. Put ${unplaced === 1 ? 'it' : 'them'} in walking order under Setup.`
       : '';
     renderSuggestions();
+    drawFind();
   }
 
   // The last package is open, with no sealed one behind it.
@@ -2799,6 +2800,7 @@
     const name = str(raw, NAME_MAX);
     if (!name) return;
     $('#add-name').value = '';
+    stopFind();
     let it = findByName(name);
     if (it && it.onList) {
       renderSuggestions();
@@ -2814,6 +2816,140 @@
         state.items.push(it);
       }
     });
+    askKeep(it, '#keep-bar');
+    if (!it.stopId && !it.choices.length && !it.looked) queueLookup(it.id);
+  }
+
+  // ---------- Kroger products while adding ----------
+  //
+  // Typing in the Add box also searches the store. Prices and stock are only shown,
+  // never saved: they change, and Kroger does not allow keeping them.
+
+  const find = { run: 0, timer: 0, term: '', list: [], start: 0, more: false, busy: false, problem: '' };
+  const FIND_PAGE = 10;
+  const FIND_LAST = 250; // Kroger skips no further than this
+
+  function stopFind() {
+    clearTimeout(find.timer);
+    find.run++;
+    Object.assign(find, { term: '', list: [], start: 0, more: false, busy: false, problem: '' });
+    drawFind();
+  }
+
+  // Waits for a pause in the typing, so that each word is one search and not five.
+  function typedFind() {
+    clearTimeout(find.timer);
+    const term = searchWords($('#add-name').value);
+    if (term.length < 3 || !lookupReady()) { stopFind(); return; }
+    if (term === find.term) return;
+    find.timer = setTimeout(() => runFind(term, false), 600);
+  }
+
+  async function runFind(term, next) {
+    const run = ++find.run;
+    find.term = term;
+    find.busy = true;
+    find.problem = '';
+    if (!next) find.start = 0;
+    drawFind();
+    try {
+      const data = await relay('/products', { term, loc: state.settings.storeId, limit: String(FIND_PAGE), start: String(find.start) });
+      if (run !== find.run) return;
+      const all = Array.isArray(data.products) ? data.products : [];
+      // The order can shift between pages, so a product may come round twice.
+      const have = new Set(next ? find.list.map((p) => p.upc) : []);
+      const fresh = all.filter((p) => goodProduct(p) && !have.has(p.upc) && have.add(p.upc));
+      find.list = next ? find.list.concat(fresh) : fresh;
+      find.start += FIND_PAGE;
+      find.more = all.length === FIND_PAGE && fresh.length > 0 && find.start <= FIND_LAST;
+    } catch (err) {
+      if (run !== find.run) return;
+      if (!next) find.list = [];
+      find.problem = err.code === 'network' ? 'Kroger products need a signal.' : `Kroger could not be searched. ${err.message}`;
+    }
+    find.busy = false;
+    drawFind();
+  }
+
+  const productCode = (p) => canonCode(p.upc + checkDigit(p.upc)) || '';
+  const money = (n) => '$' + Number(n).toFixed(2);
+
+  // One Kroger product to tap: picture, full name, size, aisle, price and stock.
+  function productButton(p, onclick, notes = []) {
+    const spot = productSpot(p);
+    const where = spot ? peekStop(spot.area, spot.number) : null;
+    const place = where ? (where.id ? stopById(where.id).name : where.name) : '';
+    const price = p.price > 0 ? el('span', { class: 'price' },
+      p.sale > 0 ? [el('span', { text: money(p.sale) }), el('s', { 'aria-label': 'regular price ' + money(p.price), text: money(p.price) })] : el('span', { text: money(p.price) })) : null;
+    return el('button', { class: 'btn option cart-option', type: 'button', onclick },
+      picture('find-' + p.upc, [p.upc], 'pic-row'),
+      el('span', { class: 'cart-option-text' },
+        el('span', { text: p.name }),
+        el('small', { text: [p.size, place].filter(Boolean).join(' \u00b7 ') }),
+        el('span', { class: 'find-tags' },
+          price,
+          p.stock === 'TEMPORARILY_OUT_OF_STOCK' ? tag('Out of stock', 'warn') : p.stock === 'LOW' ? tag('Few left', 'warn') : null,
+          notes.map((n) => tag(n, 'info')))));
+  }
+
+  function drawFind() {
+    const box = $('#add-find');
+    box.hidden = !find.term;
+    if (!find.term) { box.replaceChildren(); return; }
+    const held = box.contains(document.activeElement) && document.activeElement.dataset.key;
+    const note = find.problem || (find.busy && !find.list.length ? 'Searching Kroger\u2026'
+      : !find.list.length ? 'Kroger found nothing by that name.' : 'Tap one to add it, or tap Add to use your own words.');
+    box.replaceChildren(
+      el('div', { class: 'find-head' },
+        el('h2', { text: 'At Kroger' }),
+        el('button', { class: 'btn small', type: 'button', text: 'Close', onclick: () => { $('#add-name').value = ''; stopFind(); renderSuggestions(); } })),
+      el('p', { class: 'hint', role: 'status', text: note }),
+      ...find.list.map((p) => {
+        const code = productCode(p);
+        const it = code && findByCode(code);
+        const b = productButton(p, () => addProduct(p), it && it.onList ? ['On your list'] : it && it.tracked && it.qty > 0 ? ['Have ' + fmtQty(it.qty)] : []);
+        b.dataset.key = p.upc;
+        return b;
+      }),
+      find.more ? el('button', { class: 'btn', type: 'button', dataset: { key: 'more' }, text: find.busy ? 'Searching\u2026' : 'Show more', disabled: find.busy, onclick: () => runFind(find.term, true) }) : '',
+      find.list.some((p) => p.price > 0) ? el('p', { class: 'hint', text: 'Prices and stock are what Kroger shows now for your store. They can change by checkout.' }) : '');
+    const back = held && [...box.querySelectorAll('[data-key]')].find((b) => b.dataset.key === held);
+    if (back) back.focus({ preventScroll: true });
+  }
+
+  async function addProduct(p) {
+    const code = productCode(p);
+    const name = krogerName(p);
+    let it = (code && findByCode(code)) || itemNamed(name);
+    if (it && it.onList && (!code || it.codes.includes(code))) {
+      toast(`${it.name} is already on your list`);
+      return;
+    }
+    if (!it) {
+      // It may be something you already keep under a name of your own, not yet tied to a product.
+      const like = itemsLike(p.name, '').filter((x) => !x.codes.length).slice(0, 3);
+      if (like.length) {
+        const answer = await choiceDialog('Is this one of your items?', name,
+          [...like.map((x) => [x.id, 'Same as ' + x.name, 'Keeps your name and count, and buys this product']), ['new', 'Add as a new item', 'Counted separately']]);
+        if (!answer) return;
+        it = answer === 'new' ? null : state.items.find((x) => x.id === answer) || null;
+      }
+    }
+    const was = !!it && it.onList;
+    commit(() => {
+      if (!it) {
+        unfold('buy');
+        it = newItem({ name, categoryId: suggestCategory(name), onList: true });
+        state.items.push(it);
+      } else if (!it.onList) {
+        putOnList(it);
+      }
+      if (code && !findByCode(code)) attachCode(it, code, p);
+      it.buyAs = p.upc;
+    }, { undo: true, message: was ? `${it.name} is on your list, now as ${p.size ? 'the ' + str(p.size, 20) + ' one' : 'this product'}` : 'Added to your list' });
+    $('#add-name').value = '';
+    stopFind();
+    renderSuggestions();
     askKeep(it, '#keep-bar');
     if (!it.stopId && !it.choices.length && !it.looked) queueLookup(it.id);
   }
@@ -3856,11 +3992,7 @@
     }
     if (run !== pickRun) return;
     note.textContent = found.length ? 'Your choice is remembered for next time.' : 'Kroger found nothing by that name. Try other words.';
-    list.replaceChildren(...found.map((p) => el('button', { class: 'btn option cart-option', type: 'button', onclick: () => choose(r, p) },
-      picture('cart-pick-' + p.upc, [p.upc], 'pic-row'),
-      el('span', { class: 'cart-option-text' },
-        el('span', { text: p.name }),
-        el('small', { text: [p.size, offered(p) ? '' : (cart.how === 'PICKUP' ? 'Not offered for pickup' : 'Not offered for delivery')].filter(Boolean).join(' \u00b7 ') })))));
+    list.replaceChildren(...found.map((p) => productButton(p, () => choose(r, p), offered(p) ? [] : [cart.how === 'PICKUP' ? 'Not offered for pickup' : 'Not offered for delivery'])));
   }
 
   function choose(r, p) {
@@ -4789,7 +4921,7 @@
   }));
 
   $('#add-form').addEventListener('submit', (e) => { e.preventDefault(); addToList($('#add-name').value); });
-  $('#add-name').addEventListener('input', renderSuggestions);
+  $('#add-name').addEventListener('input', () => { renderSuggestions(); typedFind(); });
   $('#done-shopping').addEventListener('click', doneShopping);
   $('#past-open').addEventListener('click', openPast);
   $('#meal-add').addEventListener('click', () => openMeal(null));
