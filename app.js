@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.12.0'; // sw.js holds the same number
+  const APP_VERSION = '2.13.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -99,7 +99,9 @@
     return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
   };
   const fmtQty = (n) => String(Math.round(n * 100) / 100);
-  const tidyText = (v, max) => str(v, max).replace(/[\u00ae\u2122\u00a9]/g, '').replace(/\s+/g, ' ').trim();
+  const NAME_MAX = 200; // characters in an item's name; Kroger's own names run past 100
+  const tidyText = (v, max) => str(v, max).replace(/\s+/g, ' ').trim();
+  const plainText = (v) => v.replace(/[\u00ae\u2122\u00a9]/g, '').replace(/\s+/g, ' ').trim().toLowerCase(); // for comparing
   const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const sameText = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -174,7 +176,7 @@
       side: /^[LR]$/.test(k.side) ? k.side : '',
       bay: bay >= 900 ? 0 : bay, // Kroger uses 999 for "no particular bay"
       shelf: clampInt(k.shelf, 0, 99, 0),
-      product: str(k.product, 80),
+      product: str(k.product, NAME_MAX),
       upc: str(k.upc, 20),
       at: parseISO(k.at) ? k.at : '',
       label: str(k.label, 40),
@@ -253,7 +255,7 @@
     const seenCodes = new Set(); // a barcode belongs to one item only
     for (const it of raw.items) {
       if (!it || typeof it !== 'object') continue;
-      const name = str(it.name, 80);
+      const name = str(it.name, NAME_MAX);
       if (!name) continue;
       let id = typeof it.id === 'string' && it.id ? it.id : uid();
       if (itemIds.has(id)) id = uid();
@@ -298,12 +300,12 @@
       const name = m && str(m.name, 60);
       if (!name || typeof m.id !== 'string' || !m.id || mealIds.has(m.id)) continue;
       mealIds.add(m.id);
-      s.meals.push({ id: m.id, name, parts: (Array.isArray(m.parts) ? m.parts : []).filter((p) => p && str(p.name, 80)).slice(0, PARTS_MAX).map(cleanPart) });
+      s.meals.push({ id: m.id, name, parts: (Array.isArray(m.parts) ? m.parts : []).filter((p) => p && str(p.name, NAME_MAX)).slice(0, PARTS_MAX).map(cleanPart) });
     }
     return s;
   }
   const PARTS_MAX = 60;
-  const cleanPart = (p) => ({ item: str(p.item, 60), name: str(p.name, 80), qty: num(p.qty) || 1, some: !!p.some });
+  const cleanPart = (p) => ({ item: str(p.item, 60), name: str(p.name, NAME_MAX), qty: num(p.qty) || 1, some: !!p.some });
 
   // Whether one of the packages in stock is open: 1 or 0, and 0 when there are none.
   const fitOpen = (open, qty) => (qty > 0 ? clampInt(open, 0, 1, 0) : 0);
@@ -313,7 +315,7 @@
   function cleanWas(list, name) {
     const out = [];
     for (const v of Array.isArray(list) ? list : []) {
-      const n = str(v, 80);
+      const n = str(v, NAME_MAX);
       if (n && !sameText(n, name) && !out.some((x) => sameText(x, n)) && out.length < WAS_MAX) out.push(n);
     }
     return out;
@@ -890,7 +892,7 @@
 
   async function fetchMatches(name) {
     if (!state.settings.storeId) throw relayError('setup', 'Choose your store under Setup first.');
-    const data = await relay('/products', { term: name, loc: state.settings.storeId, limit: '8' });
+    const data = await relay('/products', { term: searchWords(name), loc: state.settings.storeId, limit: '8' });
     return analyze(data.products);
   }
 
@@ -1098,14 +1100,12 @@
     return null;
   }
 
-  // Kroger's product names are long. Dropping the brand and trademark signs gives a starting point to edit.
-  function shortName(p) {
-    const tidy = (v, max) => str(v, max).replace(/[\u00ae\u2122\u00a9]/g, '').replace(/\s+/g, ' ').trim();
-    let n = tidy(p.name, 120);
-    const brand = tidy(p.brand, 40);
-    if (brand && n.toLowerCase().startsWith(brand.toLowerCase() + ' ') && n.length > brand.length + 3) n = n.slice(brand.length + 1);
-    return n ? (n[0].toUpperCase() + n.slice(1)).slice(0, 80) : '';
-  }
+  // Kroger's rules: a product's name is used exactly as Kroger gives it, never shortened.
+  // Typing a name of your own over it is fine.
+  const krogerName = (p) => str(p.name, NAME_MAX);
+
+  // Kroger's search takes at most 8 words.
+  const searchWords = (name) => name.replace(/[\u00ae\u2122\u00a9]/g, '').trim().split(/\s+/).slice(0, 8).join(' ').slice(0, 80);
 
   const wordsOf = (text) => String(text).toLowerCase().replace(/[^a-z0-9%]+/g, ' ').split(' ').filter(Boolean)
     .map((w) => (w.length > 3 ? w.replace(/(es|s)$/, '') : w));
@@ -1435,7 +1435,7 @@
 
   // A new barcode was linked to an item that already had a name: offers Kroger's name for it.
   async function offerName(it, product) {
-    const n = shortName(product);
+    const n = krogerName(product);
     if (!n || itemNamed(n)) return;
     const old = it.name;
     const answer = await choiceDialog('Use Kroger\u2019s name?',
@@ -1468,11 +1468,11 @@
       const d = $('#identify-dialog');
       let result = null;
       $('#i-product').textContent = product
-        ? `Kroger lists it as \u201c${str(product.name, 120)}\u201d${product.size ? ', ' + str(product.size, 20) : ''}.`
+        ? `Kroger lists it as \u201c${str(product.name, NAME_MAX)}\u201d${product.size ? ', ' + str(product.size, 20) : ''}.`
         : problem ? `It could not be looked up. ${problem}`
         : lookupReady() ? 'Kroger does not list this barcode at your store.'
         : 'The Kroger lookup is not set up, so the app cannot name it.';
-      $('#i-name').value = product ? shortName(product) : '';
+      $('#i-name').value = product ? krogerName(product) : '';
       putPicture('#i-pic', product ? picture('new', [product.upc, ...picIds(code)], 'pic-mid') : null);
       $('#i-keep').value = '';
       showError('#i-error', '');
@@ -1497,7 +1497,7 @@
       $('#i-name').oninput = drawMatches;
       $('#identify-form').onsubmit = (e) => {
         e.preventDefault();
-        const name = str($('#i-name').value, 80);
+        const name = str($('#i-name').value, NAME_MAX);
         if (!name) return showError('#i-error', 'Enter a name, or pick one of your items.');
         const existing = itemNamed(name);
         if (existing) return linkOld(existing);
@@ -1525,7 +1525,7 @@
     return true;
   }
   // The brand as shown under an item's name; left out when the name already says it.
-  const brandText = (it) => (it.brand && !it.name.toLowerCase().includes(it.brand.toLowerCase()) ? it.brand : '');
+  const brandText = (it) => (it.brand && !plainText(it.name).includes(plainText(it.brand)) ? it.brand : '');
 
   // One catch-up after updating: brands for barcodes that were saved before the app kept them.
   function fillBrands() {
@@ -2796,7 +2796,7 @@
   }
 
   function addToList(raw) {
-    const name = str(raw, 80);
+    const name = str(raw, NAME_MAX);
     if (!name) return;
     $('#add-name').value = '';
     let it = findByName(name);
@@ -3269,7 +3269,7 @@
     $('#m-suggest').replaceChildren(...list.map((it) => el('button', { class: 'chip', type: 'button', text: it.name, onclick: () => addPart(it.name) })));
   }
   function addPart(raw) {
-    const name = str(raw, 80);
+    const name = str(raw, NAME_MAX);
     if (!name) return;
     const it = findByName(name);
     if (!inDraft(it, name)) {
@@ -3842,7 +3842,7 @@
     const run = ++pickRun;
     const note = $('#cart-pick-note');
     const list = $('#cart-found');
-    const term = $('#cart-term').value.trim();
+    const term = searchWords($('#cart-term').value);
     list.replaceChildren();
     if (term.length < 3) { note.textContent = 'Type at least 3 letters.'; return; }
     note.textContent = 'Searching\u2026';
@@ -4071,11 +4071,11 @@
     if (!scan.open || scan.run !== run || editing !== target) return;
     if (!known) target.addCodes.push(code);
     const said = fillFromProduct(product);
-    target.krogerName = product ? shortName(product) : '';
+    target.krogerName = product ? krogerName(product) : '';
     drawUseName();
     drawEditCodes();
     setScanNote([
-      product ? `Kroger lists it as \u201c${str(product.name, 120)}\u201d${product.size ? ', ' + str(product.size, 20) : ''}.`
+      product ? `Kroger lists it as \u201c${str(product.name, NAME_MAX)}\u201d${product.size ? ', ' + str(product.size, 20) : ''}.`
         : problem ? `The barcode is linked, but it could not be looked up. ${problem}`
         : lookupReady() ? 'The barcode is linked, but Kroger does not list it at your store.'
         : 'The barcode is linked. The Kroger lookup is not set up, so nothing else was filled in.',
@@ -4095,7 +4095,7 @@
       spot: editing.spot, note: $('#f-kroger').textContent, set: {},
     });
     if (!$('#f-name').value.trim()) {
-      $('#f-name').value = fill.set.name = shortName(product);
+      $('#f-name').value = fill.set.name = krogerName(product);
       nameChanged();
     }
     const brand = tidyText(product.brand, 40);
@@ -4219,7 +4219,7 @@
   }
 
   async function lookupInDialog() {
-    const name = str($('#f-name').value, 80);
+    const name = str($('#f-name').value, NAME_MAX);
     if (name.length < 3) return showError('#f-error', 'Enter at least 3 letters to look up.');
     showError('#f-error', '');
     const btn = $('#f-lookup');
@@ -4248,7 +4248,7 @@
 
   function saveItem(e) {
     e.preventDefault();
-    const name = str($('#f-name').value, 80);
+    const name = str($('#f-name').value, NAME_MAX);
     if (!name) return showError('#f-error', 'Enter a name.');
     const clash = itemNamed(name);
     if (clash && clash.id !== editing.id) return showError('#f-error', NAME_TAKEN);
@@ -4480,39 +4480,9 @@
   //   * Product name - size: 0001234567890 | qty. 2
   // where the 13 digits are Kroger's product number: the barcode without its last digit.
 
-  const HOUSE_BRANDS = ['Simple Truth Organic', 'Simple Truth', 'Private Selection', 'Heritage Farm', 'Smart Way', 'Kroger', 'Big K', 'Comforts', 'Pet Pride', 'Abound', 'Luvsome', 'HemisFares'];
   const LIST_BULLET = /^\s*(?:[-*\u2022\u2023\u25e6\u2013\u2014\u00b7]+\s*|\[[ xX]?\]\s*|[\u2610\u2611\u2612]\s*|\d{1,3}[.)]\s+)/;
   const KROGER_TAIL = /(?::\s*(\d{13}))?\s*(?:\|\s*qty\.?\s*:?\s*(\d{1,3}))?\s*$/i;
-  const END_SIZE = /,\s*\d[\d./]*\s*(?:fl\.?\s*oz|oz|lbs?|ct|count|pk|pack|gal|qt|pt|ml|kg|g|l)\b\.?\s*$/i;
   const MAX_IMPORT = 200;
-
-  // A shorter name to start from: no store brand, no trademark signs, no pack size on the end.
-  function suggestName(desc) {
-    const whole = String(desc).replace(/\s+/g, ' ').trim();
-    let n = whole;
-    const lower = n.toLowerCase();
-    const house = HOUSE_BRANDS.find((b) => lower.startsWith(b.toLowerCase()) && /^[\u00ae\u2122]?\s/.test(n.slice(b.length)));
-    if (house) {
-      const rest = n.slice(house.length).replace(/^[\u00ae\u2122]?\s+/, '');
-      if (rest.length > 2) n = rest;
-    } else {
-      // Another maker's name ends at its trademark sign, when that comes early and leaves a real name behind.
-      const mark = n.search(/[\u00ae\u2122]/);
-      if (mark > 0) {
-        const rest = n.slice(mark + 1).trim();
-        if (n.slice(0, mark).trim().split(' ').length <= 3 && rest.split(' ').length >= 2) n = rest;
-      }
-    }
-    n = n.replace(/[\u00ae\u2122\u00a9]/g, '').replace(/\s+/g, ' ').trim();
-    for (let i = 0; i < 4; i++) {
-      const before = n;
-      n = n.replace(/\s*\([^()]*\)\s*$/, '').replace(END_SIZE, '').trim();
-      if (n === before) break;
-    }
-    n = n.replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
-    if (!n) n = whole;
-    return n ? (n[0].toUpperCase() + n.slice(1)).slice(0, 80).trim() : '';
-  }
 
   // Turns pasted text into rows: what the line says, its size, how many, and its barcode when the line gives one.
   function parseList(text) {
@@ -4539,7 +4509,7 @@
         if (lead) { qty = clampInt(lead[1], 1, 99, 1); body = lead[2].trim(); }
         else if (end) { qty = clampInt(end[2], 1, 99, 1); body = end[1].trim(); }
       }
-      const desc = str(body, 160);
+      const desc = str(body, NAME_MAX);
       if (!/[\p{L}\p{N}]/u.test(desc)) continue;
       const code = (id && canonCode(id + checkDigit(id))) || '';
       const twin = rows.find((r) => (code ? r.code === code : !r.code && sameText(r.desc, desc)));
@@ -4578,12 +4548,12 @@
   }
 
   // The item a row will land on: the owner of its barcode, or an item with the same name.
-  const pasteTarget = (r) => (r.code && findByCode(r.code)) || (r.code ? itemNamed : findByName)(str(r.name, 80)) || null;
+  const pasteTarget = (r) => (r.code && findByCode(r.code)) || (r.code ? itemNamed : findByName)(str(r.name, NAME_MAX)) || null;
 
   function pasteStatus(r) {
     const it = pasteTarget(r);
     if (it) return it.onList ? { text: 'On list', kind: 'info' } : { text: 'Have it', kind: 'info' };
-    return str(r.name, 80) ? { text: 'New', kind: '' } : { text: 'Needs a name', kind: 'danger' };
+    return str(r.name, NAME_MAX) ? { text: 'New', kind: '' } : { text: 'Needs a name', kind: 'danger' };
   }
 
   function updatePaste() {
@@ -4598,7 +4568,7 @@
     go.textContent = `Add ${ticked.length} to list`;
     go.disabled = !ticked.length;
     $('#paste-summary').textContent = `${plural(paste.rows.length, 'item')} found, ${ticked.length} ticked: ${fresh} new, ${ticked.length - fresh} you already have. `
-      + 'Shorten any names you like, then add them.'
+      + 'Type your own name over any of them if you like, then add them.'
       + (paste.more ? ` Only the first ${MAX_IMPORT} lines were read.` : '');
   }
 
@@ -4612,7 +4582,7 @@
     paste.more = rows.more;
     paste.rows = rows.map((r) => {
       const known = r.code ? findByCode(r.code) : null;
-      return { ...r, known: !!known, name: known ? known.name : suggestName(r.desc), include: true };
+      return { ...r, known: !!known, name: known ? known.name : r.code ? r.desc : r.desc[0].toUpperCase() + r.desc.slice(1), include: true };
     });
     $('#paste-rows').replaceChildren(...paste.rows.map(pasteRow));
     setPasteStep('review');
@@ -4631,7 +4601,7 @@
       : el('input', {
         type: 'text',
         value: r.name,
-        maxlength: '80',
+        maxlength: String(NAME_MAX),
         enterkeyhint: 'done',
         autocomplete: 'off',
         autocapitalize: 'sentences',
@@ -4664,7 +4634,7 @@
   function applyImport() {
     const picked = paste.rows.filter((r) => r.include);
     if (!picked.length) return;
-    const blankAt = paste.rows.findIndex((r) => r.include && !pasteTarget(r) && !str(r.name, 80));
+    const blankAt = paste.rows.findIndex((r) => r.include && !pasteTarget(r) && !str(r.name, NAME_MAX));
     if (blankAt >= 0) {
       showError('#paste-error', 'Give every ticked item a name, or untick it.');
       const box = $$('#paste-rows .paste-row')[blankAt].querySelector('input[type="text"]');
@@ -4678,7 +4648,7 @@
     for (const r of picked) {
       let it = pasteTarget(r);
       if (!it) {
-        const name = str(r.name, 80);
+        const name = str(r.name, NAME_MAX);
         let categoryId = suggestCategory(name);
         if (categoryId === 'other') categoryId = suggestCategory(r.desc);
         it = newItem({ name, categoryId });

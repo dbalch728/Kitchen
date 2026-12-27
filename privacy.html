@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kitchen: Privacy</title>
+<meta name="robots" content="noindex">
+<link rel="icon" type="image/png" href="icon-192.png">
+<style>
+:root { color-scheme: light dark; }
+body { max-width: 40em; margin: 0 auto; padding: calc(16px + env(safe-area-inset-top)) 20px calc(32px + env(safe-area-inset-bottom)); font: 17px/1.55 system-ui, -apple-system, sans-serif; overflow-wrap: anywhere; }
+h1 { font-size: 28px; margin: 12px 0 4px; }
+h2 { font-size: 20px; margin: 28px 0 6px; }
+li { margin: 6px 0; }
+a.back { display: inline-block; padding: 12px 0; }
+</style>
+</head>
+<body>
+<a class="back" href="./">Back to Kitchen</a>
+<h1>Privacy</h1>
+<p>Last updated December 27, 2026</p>
+<p>Kitchen is a private grocery list and inventory app for one household. It has no ads and no visitor tracking, and nothing in it is sold. It uses Kroger's public API but is not made, sponsored or endorsed by Kroger.</p>
+
+<h2>What it keeps</h2>
+<ul>
+<li><strong>On your device:</strong> your grocery list, inventory, expiry dates, meals, barcodes, store layout, chosen store, and product details from Kroger such as names, brands and aisles. It also keeps the relay address and passcode.</li>
+<li><strong>In the household's Cloudflare database, if sharing is on:</strong> a copy of the same list, inventory, meals, layout, store and product details, so the household's phones match. The passcode is not copied there.</li>
+<li><strong>Also in that database, if a Kroger account is connected:</strong> an encrypted sign-in that lets the app add to that account's cart. The app never sees your Kroger password.</li>
+</ul>
+<p>The app does not keep a record of what you send to your Kroger cart. It does remember which product you chose for an item.</p>
+
+<h2>What it sends to Kroger</h2>
+<p>These go through a small relay on Cloudflare that the household runs:</p>
+<ul>
+<li>Item names and product numbers, with your store, to look up products and aisles.</li>
+<li>Your zip code, only when you search for a store. The app does not save it.</li>
+<li>The products and amounts you choose, and pickup or delivery, only when you tap Send on the Kroger cart screen.</li>
+</ul>
+<p>Product pictures load straight from Kroger's website, so Kroger can see your internet address and which pictures were loaded. Signing in and opening a product page also happen on Kroger's site. <a href="https://www.kroger.com/topic/privacy-policy-7" rel="noopener noreferrer">Kroger's privacy policy</a> covers what Kroger does with this.</p>
+
+<h2>Who else is involved</h2>
+<p>GitHub hosts the app's files, and Cloudflare runs the relay and database. Like any website host, they can see your internet address when the app contacts them. Your list is not stored on GitHub.</p>
+
+<h2>Camera</h2>
+<p>The camera is used only to read barcodes and invite codes. The pictures are read on your device and are not saved or sent.</p>
+
+<h2>Your choices</h2>
+<ul>
+<li><strong>Save a backup</strong> in Setup gives you a file with all your data.</li>
+<li><strong>Erase everything</strong> in Setup removes your items from that device. If sharing is on, the shared copy stays for the other phones.</li>
+<li><strong>Disconnect</strong> on the Kroger cart screen in Setup deletes the stored Kroger sign-in.</li>
+<li>To have the shared copy deleted, or to ask a question, contact the person in your household who set up the app.</li>
+</ul>
+</body>
+</html>
