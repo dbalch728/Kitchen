@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.11.0">
+<link rel="stylesheet" href="app.css?v=2.12.0">
 </head>
 <body>
 
@@ -97,6 +97,10 @@
         <p class="hint">Checks every item that has not been looked up before. Items you filed by hand are left alone.</p>
         <button id="lookup-all" class="btn" type="button">Look up items not yet checked</button>
         <p id="lookup-progress" class="hint" role="status" hidden></p>
+      </div>
+      <div class="card pad stack">
+        <p class="hint">Connect your Kroger account to send your grocery list to your Kroger cart.</p>
+        <button id="kroger-open" class="btn" type="button">Kroger cart</button>
       </div>
     </details>
 
@@ -365,6 +369,66 @@
   </div>
 </dialog>
 
+<!-- Connect a Kroger account -->
+<dialog id="kroger-dialog" aria-labelledby="kroger-title">
+  <div class="dialog-body">
+    <h2 id="kroger-title" tabindex="-1" autofocus>Kroger cart</h2>
+    <p id="kroger-text" class="hint" role="status"></p>
+    <div id="kroger-connect" class="stack" hidden>
+      <p class="hint">Sign in on Kroger's page and allow access, then come back here. This app never sees your password, and all it can do is add to your cart.</p>
+      <a id="kroger-go" class="btn primary" target="_blank" rel="noopener noreferrer">Sign in at Kroger</a>
+      <details>
+        <summary class="hint">First time? Kroger needs this address</summary>
+        <p class="hint">Add it as a redirect URL to your app at developer.kroger.com. Press and hold to copy it.</p>
+        <p id="kroger-back" class="copy-text"></p>
+      </details>
+    </div>
+    <p id="kroger-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="kroger-off" class="btn danger" type="button" hidden>Disconnect</button>
+      <span class="spacer"></span>
+      <button id="kroger-close" class="btn" type="button">Close</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Send the list to the Kroger cart -->
+<dialog id="cart-dialog" aria-labelledby="cart-title">
+  <div class="dialog-body">
+    <h2 id="cart-title" tabindex="-1" autofocus>Send to Kroger cart</h2>
+    <p id="cart-error" class="error" role="alert" hidden></p>
+    <p id="cart-recent" class="hint" hidden></p>
+    <div id="cart-how" class="segmented" role="group" aria-label="Pickup or delivery">
+      <button type="button" data-how="PICKUP">Pickup</button>
+      <button type="button" data-how="DELIVERY">Delivery</button>
+    </div>
+    <p id="cart-summary" class="hint" role="status"></p>
+    <div id="cart-rows"></div>
+    <div class="dialog-actions">
+      <button id="cart-cancel" class="btn" type="button">Cancel</button>
+      <span class="spacer"></span>
+      <button id="cart-go" class="btn primary" type="button">Send</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Choose the Kroger product for one item -->
+<dialog id="cart-pick" aria-labelledby="cart-pick-title">
+  <div class="dialog-body">
+    <h2 id="cart-pick-title" tabindex="-1" autofocus></h2>
+    <form id="cart-pick-form" class="with-button" autocomplete="off" novalidate>
+      <input id="cart-term" type="search" maxlength="80" enterkeyhint="search" aria-label="Search Kroger">
+      <button class="btn" type="submit">Search</button>
+    </form>
+    <p id="cart-pick-note" class="hint" role="status"></p>
+    <div id="cart-found" class="stack"></div>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button id="cart-pick-cancel" class="btn" type="button">Cancel</button>
+    </div>
+  </div>
+</dialog>
+
 <!-- Barcode scanner -->
 <dialog id="scan-dialog" aria-labelledby="scan-title">
   <div class="dialog-body">
@@ -546,6 +610,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.11.0"></script>
+<script src="app.js?v=2.12.0"></script>
 </body>
 </html>

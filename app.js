@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.11.0'; // sw.js holds the same number
+  const APP_VERSION = '2.12.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -287,6 +287,7 @@
         looked: parseISO(it.looked) ? it.looked : '',
         codes: cleanCodes(it.codes, seenCodes),
         was: cleanWas(it.was, name),
+        buyAs: /^\d{13}$/.test(it.buyAs) ? it.buyAs : '', // the Kroger product to send to the cart
         bought,
         buys: Math.max(bought ? 1 : 0, clampInt(it.buys, 0, 99999, 0)),
       });
@@ -338,7 +339,7 @@
   // names map to ("m:", "a:") and the settings both phones use ("g:"). Settings that
   // belong to one phone (last backup, Past items order) are not shared.
 
-  const ITEM_INFO = ['name', 'brand', 'categoryId', 'stopId', 'stopSource', 'kroger', 'choices', 'looked', 'codes', 'was'];
+  const ITEM_INFO = ['name', 'brand', 'categoryId', 'stopId', 'stopSource', 'kroger', 'choices', 'looked', 'codes', 'was', 'buyAs'];
   const ITEM_LIST = ['onList', 'listQty', 'inCart', 'auto'];
   const ITEM_STOCK = ['tracked', 'location', 'homeSet', 'qty', 'open', 'unit', 'min', 'asked', 'expiry', 'bought', 'buys'];
   const SEED_ORDER = new Map(CATEGORY_SEED.map((c, i) => [c.id, i]));
@@ -616,6 +617,7 @@
       looked: '',
       codes: [],
       was: [],
+      buyAs: '',
       bought: '',
       buys: 0,
     };
@@ -806,6 +808,7 @@
     return e;
   }
 
+  const RELAY_CODES = ['epoch', 'nodb', 'connect', 'refused', 'turned', 'unsure'];
   async function relay(path, params, override, body, keepalive) {
     const r = override || getRelay();
     if (!r.url || !r.key) throw relayError('setup', 'The Kroger lookup is not set up yet.');
@@ -838,7 +841,7 @@
     try { data = await res.json(); } catch (err) { /* not JSON */ }
     if (res.status === 401) throw relayError('key', 'The relay did not accept the passcode.');
     if (!res.ok || !data) {
-      const e = relayError(data && (data.code === 'epoch' || data.code === 'nodb') ? data.code : 'server',
+      const e = relayError(data && RELAY_CODES.includes(data.code) ? data.code : 'server',
         (data && typeof data.error === 'string' && data.error.slice(0, 160)) || `The relay answered with an error (${res.status}).`);
       e.status = res.status;
       throw e;
@@ -1714,6 +1717,7 @@
     for (const c of x.codes) if (!w.codes.includes(c) && w.codes.length < 20) w.codes.push(c);
     w.was = cleanWas(w.was.concat(x.was), w.name);
     if (!w.brand) w.brand = x.brand;
+    if (!w.buyAs) w.buyAs = x.buyAs;
     if (!w.stopId && x.stopId) {
       w.stopId = x.stopId;
       w.stopSource = x.stopSource;
@@ -2687,6 +2691,11 @@
     }
     const loose = todo.filter((i) => !placedIds.has(i.id)).sort(byName);
     if (loose.length) buy.push(groupHeader('No area yet'), card(loose.map(listRow)));
+    if (todo.length) {
+      buy.push(el('div', { class: 'list-tools' },
+        el('button', { class: 'btn', type: 'button', text: 'Check all', onclick: checkAll }),
+        lookupReady() ? el('button', { class: 'btn', type: 'button', text: 'Send to Kroger cart', onclick: openCart }) : null));
+    }
     if (todo.length) body.append(foldSection('buy', 'To buy', todo.length, buy));
     if (cart.length) body.append(groupHeader('In cart', { count: cart.length }), card(cart.map(listRow)));
     const last = state.items.filter((i) => !i.onList && lastOpen(i)).sort(byName);
@@ -3419,6 +3428,7 @@
     $('#kroger-state').textContent = ready ? 'On' : 'Not set up';
     $('#kroger-state').className = 'tag ' + (ready ? 'info' : 'warn');
     $('#flip-sides').checked = !!state.settings.flipSides;
+    $('#kroger-open').disabled = !r.url || !r.key;
     const active = document.activeElement;
     if (active !== $('#relay-url')) $('#relay-url').value = r.url;
     if (active !== $('#relay-key')) $('#relay-key').value = r.key;
@@ -3605,6 +3615,300 @@
   }
 
   // ---------- Dialogs ----------
+
+  // ---------- Kroger cart ----------
+  //
+  // Sends the grocery list to the cart of the Kroger account that was connected. Kroger
+  // only lets an app add to a cart: it cannot look inside it or take anything out. So
+  // nothing is sent until it has been checked, and what was sent is not recorded.
+
+  const cart = { run: 0, rows: [], how: 'PICKUP', sending: false, sentAt: 0, again: false, more: false };
+  const CART_MAX = 100;
+
+  function cartFail(err) {
+    if (/Unknown address|Only GET/.test(err.message)) return 'The relay on Cloudflare needs the new relay file before it can use your Kroger cart.';
+    return err.message;
+  }
+
+  async function openKroger() {
+    const d = $('#kroger-dialog');
+    const run = ++cart.run;
+    const live = () => run === cart.run && d.open;
+    const text = $('#kroger-text');
+    showError('#kroger-error', '');
+    ['#kroger-connect', '#kroger-off'].forEach((s) => { $(s).hidden = true; });
+    text.textContent = 'Checking\u2026';
+    if (!d.open) d.showModal();
+    try {
+      const now = await relay('/kroger');
+      if (!live()) return;
+      if (now.connected) { showConnected(); return; }
+      const link = await relay('/kroger', null, null, { action: 'connect' });
+      if (!live()) return;
+      if (!/^https:\/\/api\.kroger\.com\//.test(link.url)) throw new Error('The relay gave a sign-in address that is not Kroger\u2019s.');
+      text.textContent = 'Kroger is not connected.';
+      $('#kroger-back').textContent = link.back;
+      $('#kroger-go').href = link.url;
+      $('#kroger-connect').hidden = false;
+    } catch (err) {
+      if (!live()) return;
+      text.textContent = '';
+      showError('#kroger-error', cartFail(err));
+    }
+  }
+
+  function showConnected() {
+    $('#kroger-text').textContent = 'Kroger is connected. Every phone using this relay sends to the cart of the account that signed in.';
+    $('#kroger-connect').hidden = true;
+    $('#kroger-off').hidden = false;
+  }
+
+  // Coming back from Kroger's page: see whether it worked, without making a new link.
+  async function checkKroger() {
+    if (!$('#kroger-dialog').open || $('#kroger-connect').hidden) return;
+    const run = cart.run;
+    try {
+      const now = await relay('/kroger');
+      if (now.connected && run === cart.run && $('#kroger-dialog').open) showConnected();
+    } catch (err) { /* it is checked again next time */ }
+  }
+
+  async function krogerOff() {
+    const btn = $('#kroger-off');
+    btn.disabled = true;
+    try {
+      await relay('/kroger', null, null, { action: 'disconnect' });
+      $('#kroger-dialog').close();
+      toast('Kroger is disconnected');
+    } catch (err) {
+      showError('#kroger-error', cartFail(err));
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // Kroger's 13-digit product number, looked up fresh so its name is the current one.
+  async function productById(id) {
+    const data = await relay('/product', { id, loc: state.settings.storeId });
+    return data && data.product && data.product.name ? data.product : null;
+  }
+
+  const goodProduct = (p) => !!p && /^\d{13}$/.test(p.upc) && !!p.name;
+  const offered = (p) => (cart.how === 'PICKUP' ? p.pickup : p.delivery) !== false;
+  const willSend = (r) => !!r.product && !r.off && offered(r.product);
+
+  async function findRow(r) {
+    const it = state.items.find((i) => i.id === r.id);
+    if (!it) return null;
+    if (it.buyAs) {
+      const p = await productById(it.buyAs);
+      if (goodProduct(p)) return p;
+    }
+    for (const code of it.codes.slice(-3).reverse()) { // the newest barcode first
+      const p = await fetchProduct(code);
+      if (goodProduct(p)) return p;
+    }
+    return null;
+  }
+
+  async function openCart() {
+    const d = $('#cart-dialog');
+    const run = ++cart.run;
+    const live = () => run === cart.run && d.open;
+    cart.sending = false;
+    cart.again = false;
+    const todo = state.items.filter((i) => i.onList && !i.inCart);
+    const order = new Map(state.stops.map((s, n) => [s.id, n]));
+    const rank = (i) => (order.has(effectiveStop(i)) ? order.get(effectiveStop(i)) : 9999);
+    todo.sort((a, b) => rank(a) - rank(b) || byName(a, b));
+    cart.more = todo.length > CART_MAX;
+    cart.rows = todo.slice(0, CART_MAX).map((it) => ({
+      id: it.id,
+      name: it.name,
+      qty: byWeight(it) ? 1 : Math.min(99, Math.max(1, Math.ceil(it.listQty))),
+      weight: byWeight(it) ? `${fmtQty(it.listQty)} ${it.unit}` : '',
+      product: null,
+      busy: !!(it.buyAs || it.codes.length),
+      off: false,
+    }));
+    showError('#cart-error', '');
+    $('#cart-recent').hidden = !cart.sentAt;
+    if (cart.sentAt) $('#cart-recent').textContent = `You already sent a list at ${new Date(cart.sentAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Sending again adds to what is in your Kroger cart.`;
+    drawCart();
+    if (!d.open) d.showModal();
+    d.scrollTop = 0;
+    try {
+      const now = await relay('/kroger');
+      if (!live()) return;
+      if (!now.connected) { d.close(); openKroger(); return; }
+    } catch (err) {
+      if (!live()) return;
+      cart.rows.forEach((r) => { r.busy = false; });
+      drawCart();
+      showError('#cart-error', cartFail(err));
+      return;
+    }
+    // A few at a time, so a long list does not take long.
+    const wait = cart.rows.filter((r) => r.busy);
+    let problem = '';
+    const work = async () => {
+      while (wait.length && live()) {
+        const r = wait.shift();
+        try {
+          const p = await findRow(r);
+          if (!r.product) r.product = p;
+        } catch (err) {
+          problem = cartFail(err);
+        }
+        r.busy = false;
+        if (live()) drawRow(r);
+      }
+    };
+    await Promise.all([work(), work(), work(), work()]);
+    if (live() && problem) showError('#cart-error', `Some items could not be looked up. ${problem}`);
+  }
+
+  function drawCart() {
+    $$('#cart-how button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.how === cart.how)));
+    $('#cart-rows').replaceChildren(...cart.rows.map((r) => { r.node = cartRow(r); return r.node; }));
+    updateCart();
+  }
+
+  function drawRow(r) {
+    const node = cartRow(r);
+    const held = r.node.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : '';
+    r.node.replaceWith(node);
+    r.node = node;
+    const back = held && [...node.querySelectorAll('button, input')].find((b) => b.getAttribute('aria-label') === held);
+    if (back) back.focus({ preventScroll: true });
+    updateCart();
+  }
+
+  function updateCart() {
+    const n = cart.rows.filter(willSend).length;
+    const busy = cart.rows.some((r) => r.busy);
+    const left = cart.rows.filter((r) => !r.busy && !r.product).length;
+    const go = $('#cart-go');
+    go.textContent = cart.sending ? 'Sending\u2026' : `${cart.again ? 'Send again' : 'Send'} (${n})`;
+    go.disabled = !n || busy || cart.sending;
+    $('#cart-cancel').disabled = cart.sending;
+    $('#cart-rows').inert = cart.sending;
+    $('#cart-how').inert = cart.sending;
+    $('#cart-summary').textContent = (cart.more ? `Only the first ${CART_MAX} items are here. ` : '') + (busy ? 'Finding your items at Kroger\u2026'
+      : left ? `${plural(left, 'item')} ${left === 1 ? 'needs' : 'need'} a product chosen. Items without one are not sent.`
+        : 'Check the products and amounts before you send them.');
+  }
+
+  function cartRow(r) {
+    const p = r.product;
+    const can = !!p && offered(p);
+    const pic = p ? picture('cart-' + r.id, [p.upc], 'pic-row') : null;
+    return el('div', { class: 'paste-row cart-row' + (p && !willSend(r) ? ' is-off' : '') },
+      el('label', { class: 'check' }, el('input', {
+        type: 'checkbox',
+        checked: willSend(r),
+        disabled: !can,
+        'aria-label': 'Send ' + r.name,
+        onchange: (e) => { r.off = !e.target.checked; drawRow(r); },
+      })),
+      pic,
+      el('div', { class: 'paste-main' },
+        el('span', { class: 'paste-fixed', text: r.name }),
+        el('p', { class: 'paste-about', text: r.busy ? 'Looking\u2026' : p ? [p.name, p.size].filter(Boolean).join(' \u00b7 ') : 'No product chosen' }),
+        p && !can ? tag(cart.how === 'PICKUP' ? 'Not offered for pickup' : 'Not offered for delivery', 'warn') : null,
+        r.weight ? el('p', { class: 'paste-about', text: `Your list says ${r.weight}. Kroger counts packages, so check the number.` }) : null,
+        r.busy ? null : el('div', { class: 'cart-line' },
+          el('button', { class: 'btn small', type: 'button', text: p ? 'Change' : 'Choose product', 'aria-label': (p ? 'Change product for ' : 'Choose product for ') + r.name, onclick: () => openCartPick(r) }),
+          p ? stepper({
+            value: r.qty,
+            minusLabel: 'One fewer: ' + r.name,
+            plusLabel: 'One more: ' + r.name,
+            minusDisabled: r.qty <= 1,
+            onMinus: () => { r.qty = Math.max(1, r.qty - 1); drawRow(r); },
+            onPlus: () => { r.qty = Math.min(99, r.qty + 1); drawRow(r); },
+          }) : null)));
+  }
+
+  let pickRun = 0;
+  function openCartPick(r) {
+    $('#cart-pick-title').textContent = `Which ${r.name}?`;
+    $('#cart-term').value = r.name;
+    $('#cart-pick').showModal();
+    $('#cart-pick-form').onsubmit = (e) => { e.preventDefault(); $('#cart-term').blur(); searchCart(r); };
+    searchCart(r);
+  }
+
+  async function searchCart(r) {
+    const run = ++pickRun;
+    const note = $('#cart-pick-note');
+    const list = $('#cart-found');
+    const term = $('#cart-term').value.trim();
+    list.replaceChildren();
+    if (term.length < 3) { note.textContent = 'Type at least 3 letters.'; return; }
+    note.textContent = 'Searching\u2026';
+    let found = [];
+    try {
+      const data = await relay('/products', { term, loc: state.settings.storeId, limit: '10' });
+      found = (Array.isArray(data.products) ? data.products : []).filter(goodProduct);
+    } catch (err) {
+      if (run === pickRun) note.textContent = cartFail(err);
+      return;
+    }
+    if (run !== pickRun) return;
+    note.textContent = found.length ? 'Your choice is remembered for next time.' : 'Kroger found nothing by that name. Try other words.';
+    list.replaceChildren(...found.map((p) => el('button', { class: 'btn option cart-option', type: 'button', onclick: () => choose(r, p) },
+      picture('cart-pick-' + p.upc, [p.upc], 'pic-row'),
+      el('span', { class: 'cart-option-text' },
+        el('span', { text: p.name }),
+        el('small', { text: [p.size, offered(p) ? '' : (cart.how === 'PICKUP' ? 'Not offered for pickup' : 'Not offered for delivery')].filter(Boolean).join(' \u00b7 ') })))));
+  }
+
+  function choose(r, p) {
+    r.product = p;
+    r.off = false;
+    const it = state.items.find((i) => i.id === r.id);
+    if (it && it.buyAs !== p.upc) commit(() => { it.buyAs = p.upc; });
+    $('#cart-pick').close();
+    drawRow(r);
+  }
+
+  async function sendCart() {
+    const rows = cart.rows.filter(willSend);
+    if (!rows.length || cart.sending) return;
+    const sums = new Map(); // two items can be the same product
+    for (const r of rows) sums.set(r.product.upc, Math.min(99, (sums.get(r.product.upc) || 0) + r.qty));
+    cart.sending = true;
+    showError('#cart-error', '');
+    updateCart();
+    try {
+      await relay('/cart', null, null, { how: cart.how, items: [...sums].map(([upc, quantity]) => ({ upc, quantity })) });
+    } catch (err) {
+      cart.sending = false;
+      if (err.code === 'connect') {
+        $('#cart-dialog').close();
+        openKroger();
+        return;
+      }
+      // Only these mean for certain that nothing went in.
+      const sure = ['refused', 'setup', 'key'].includes(err.code);
+      cart.again = !sure;
+      updateCart();
+      showError('#cart-error', sure ? cartFail(err)
+        : err.code === 'turned' ? `${err.message} One of the products may be the cause. Look in your Kroger cart before you send again.`
+          : 'No clear answer came back, so these may or may not be in your cart. Look in your Kroger cart before you send again.');
+      $('#cart-dialog').scrollTop = 0; // the message is at the top
+      return;
+    }
+    cart.sending = false;
+    cart.sentAt = Date.now();
+    $('#cart-dialog').close();
+    choiceDialog('Sent to Kroger', `${plural(rows.length, 'item')} went to your Kroger cart. Open Kroger to choose a time and check out. They stay on this list: when the order arrives, tap Check all, uncheck anything that did not come, then tap Done shopping.`, [], 'OK');
+  }
+
+  function checkAll() {
+    const todo = state.items.filter((i) => i.onList && !i.inCart);
+    commit(() => todo.forEach((i) => { i.inCart = true; }), { undo: true, message: `${plural(todo.length, 'item')} checked` });
+  }
 
   function showError(sel, text) {
     const p = $(sel);
@@ -4632,6 +4936,17 @@
   $('#relay-form').addEventListener('submit', (e) => { e.preventDefault(); saveRelay(); });
   $('#store-form').addEventListener('submit', (e) => { e.preventDefault(); findStores(); });
   $('#lookup-all').addEventListener('click', lookupAll);
+
+  $('#kroger-open').addEventListener('click', openKroger);
+  $('#kroger-close').addEventListener('click', () => $('#kroger-dialog').close());
+  $('#kroger-off').addEventListener('click', krogerOff);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkKroger(); });
+  window.addEventListener('focus', checkKroger);
+  $$('#cart-how button').forEach((b) => b.addEventListener('click', () => { cart.how = b.dataset.how; drawCart(); }));
+  $('#cart-cancel').addEventListener('click', () => $('#cart-dialog').close());
+  $('#cart-dialog').addEventListener('cancel', (e) => { if (cart.sending) e.preventDefault(); });
+  $('#cart-go').addEventListener('click', sendCart);
+  $('#cart-pick-cancel').addEventListener('click', () => $('#cart-pick').close());
 
   $('#expiring-days').addEventListener('change', (e) => {
     commit(() => { state.settings.expiringDays = clampInt(e.target.value, 1, 60, 7); });

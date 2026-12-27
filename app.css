@@ -676,6 +676,26 @@ textarea {
 .paste-about { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .paste-row .chips { margin-top: 0; }
 
+#share-title { scroll-margin-top: 72px; } /* clear of the header when the chip jumps to it */
+
+/* ---------- Kroger cart ---------- */
+
+.list-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.list-tools .btn { flex: 1 1 auto; }
+#cart-how { margin-bottom: 10px; }
+.cart-row.is-off .paste-main { opacity: 1; }
+.cart-row.is-off .paste-fixed, .cart-row.is-off .pic { opacity: 0.45; }
+#cart-pick-form { margin: 0; padding: 0; }
+#cart-recent { color: var(--text); font-weight: 600; }
+.cart-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.cart-row .pic { flex: none; }
+.cart-row .tag { justify-self: start; }
+.btn.cart-option { display: flex; align-items: center; gap: 10px; }
+.cart-option .pic { flex: none; }
+.cart-option-text { display: grid; gap: 2px; min-width: 0; }
+a.btn { display: grid; place-items: center; text-decoration: none; }
+.copy-text { overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; font-size: 15px; }
+
 /* ---------- Toast ---------- */
 
 .toast {
