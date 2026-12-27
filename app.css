@@ -690,6 +690,12 @@ textarea {
 
 /* ---------- Kroger cart ---------- */
 
+.price-slot { color: var(--text); }
+.price-slot:empty { display: none; }
+.price-slot .price { font-size: 14px; }
+.list-total { margin: 12px 4px 0; }
+.list-total p { margin: 0; }
+.list-total p:first-child { display: flex; justify-content: space-between; font-size: 17px; }
 .list-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .list-tools .btn { flex: 1 1 auto; }
 #cart-how { margin-bottom: 10px; }
@@ -697,6 +703,11 @@ textarea {
 .cart-row.is-off .paste-fixed { opacity: 0.45; }
 #cart-pick-form { margin: 0; padding: 0; }
 #cart-recent { color: var(--text); font-weight: 600; }
+#cart-total { display: grid; justify-items: end; line-height: 1.25; }
+#cart-total[hidden] { display: none; }
+#cart-total small { font-size: 12px; color: var(--muted); }
+#cart-about { margin-top: 10px; }
+#cart-dialog .dialog-actions { flex-wrap: wrap; }
 .cart-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .cart-row .pic { flex: none; }
 .cart-row .tag { justify-self: start; }

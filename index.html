@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.14.0">
+<link rel="stylesheet" href="app.css?v=2.16.0">
 </head>
 <body>
 
@@ -406,9 +406,11 @@
     </div>
     <p id="cart-summary" class="hint" role="status"></p>
     <div id="cart-rows"></div>
+    <p id="cart-about" class="hint" hidden></p>
     <div class="dialog-actions">
       <button id="cart-cancel" class="btn" type="button">Cancel</button>
       <span class="spacer"></span>
+      <span id="cart-total" role="status" hidden><small>Estimate</small> <strong></strong></span>
       <button id="cart-go" class="btn primary" type="button">Send</button>
     </div>
   </div>
@@ -612,6 +614,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.14.0"></script>
+<script src="app.js?v=2.16.0"></script>
 </body>
 </html>

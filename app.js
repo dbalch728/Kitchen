@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.14.0'; // sw.js holds the same number
+  const APP_VERSION = '2.16.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -1086,8 +1086,12 @@
         if (/Unknown address/.test(err.message)) throw relayError('old', 'The relay on Cloudflare needs the new relay file before it can look up barcodes.');
         throw err;
       }
-      if (data && data.product && data.product.name) return data.product;
+      if (data && data.product && data.product.name) {
+        notePrice(code.slice(0, 13), data.product); // so the list need not ask again
+        return data.product;
+      }
     }
+    notePrice(code.slice(0, 13), null);
     return null;
   }
 
@@ -2692,6 +2696,7 @@
     const loose = todo.filter((i) => !placedIds.has(i.id)).sort(byName);
     if (loose.length) buy.push(groupHeader('No area yet'), card(loose.map(listRow)));
     if (todo.length) {
+      buy.push(el('div', { id: 'list-total', class: 'list-total', hidden: true }));
       buy.push(el('div', { class: 'list-tools' },
         el('button', { class: 'btn', type: 'button', text: 'Check all', onclick: checkAll }),
         lookupReady() ? el('button', { class: 'btn', type: 'button', text: 'Send to Kroger cart', onclick: openCart }) : null));
@@ -2716,6 +2721,8 @@
       : '';
     renderSuggestions();
     drawFind();
+    drawTotal();
+    loadPrices();
   }
 
   // The last package is open, with no sealed one behind it.
@@ -2734,7 +2741,8 @@
           brandText(it) ? el('span', { class: 'brand', text: brandText(it) }) : null,
           el('span', { text: `Have ${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''}` }),
           el('span', { text: stop ? stop.name : 'No area yet' }),
-          shelf ? el('span', { class: 'shelf', text: shelf }) : null))),
+          shelf ? el('span', { class: 'shelf', text: shelf }) : null,
+          priceSlot(it)))),
       el('button', {
         class: 'btn small', type: 'button', text: 'Add', 'aria-label': 'Add to list: ' + it.name,
         onclick: () => commit(() => putOnList(it), { undo: true, message: `Added ${it.name} to your list` }),
@@ -2743,6 +2751,7 @@
 
   function listRow(it) {
     const single = it.listQty <= 1;
+    const slot = priceSlot(it);
     const noArea = !it.inCart && !effectiveStop(it);
     const shelf = it.inCart ? '' : shelfText(it);
     const brand = brandText(it);
@@ -2760,11 +2769,12 @@
       el('div', { class: 'row-body' },
         el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
           el('span', { class: 'row-name', text: it.name }),
-          brand || isLow(it) || noArea || shelf ? el('span', { class: 'row-sub' },
+          brand || isLow(it) || noArea || shelf || slot ? el('span', { class: 'row-sub' },
             brand ? el('span', { class: 'brand', text: brand }) : null,
             noArea ? el('span', { text: catName(it.categoryId) }) : null,
             shelf ? el('span', { class: 'shelf', text: shelf }) : null,
-            isLow(it) ? tag('Low stock', 'warn') : null) : null),
+            isLow(it) ? tag('Low stock', 'warn') : null,
+            slot) : null),
         it.choices.length && !it.inCart
           ? el('button', { class: 'tag-btn', type: 'button', text: 'Choose aisle', onclick: () => chooseFor(it.id) })
           : null),
@@ -2820,6 +2830,117 @@
     if (!it.stopId && !it.choices.length && !it.looked) queueLookup(it.id);
   }
 
+  // ---------- Prices on the list ----------
+  //
+  // Looked up when the list is on screen and held in memory only: they are never saved
+  // or shared, because they change and Kroger does not allow keeping them.
+
+  const prices = new Map(); // store and product number -> { at, price, sale }; no price: price is 0
+  const PRICE_FRESH = 30 * 60 * 1000; // looked up again after this
+  const PRICE_OLD = 2 * 60 * 60 * 1000; // and no longer shown after this
+  const PRICE_BATCH = 50; // the most Kroger takes at once
+  let priceBusy = false;
+  let priceRetry = 0; // after a problem, not before this time
+
+  // The product an item stands for: the one picked, else the newest barcode.
+  const productOf = (it) => it.buyAs || (it.codes.length ? it.codes[it.codes.length - 1].slice(0, 13) : '');
+  const priceKey = (id) => state.settings.storeId + ':' + id;
+  const notePrice = (id, p) => prices.set(priceKey(id), { at: Date.now(), price: p && p.price > 0 ? p.price : 0, sale: p && p.price > 0 && p.sale > 0 ? p.sale : 0 });
+  function priceOf(it) {
+    const id = productOf(it);
+    const hit = id && lookupReady() ? prices.get(priceKey(id)) : null;
+    return hit && hit.price > 0 && Date.now() - hit.at < PRICE_OLD ? hit : null;
+  }
+  // How many packages to buy. Weights are counted as one, because Kroger sells packages.
+  const packages = (it) => (byWeight(it) ? 1 : Math.min(99, Math.max(1, Math.ceil(it.listQty))));
+
+  // A place in a row for its price, filled in without redrawing the list.
+  function priceSlot(it) {
+    if (!productOf(it) || !lookupReady()) return null;
+    const slot = el('span', { class: 'price-slot', dataset: { item: it.id } });
+    fillSlot(slot, it);
+    return slot;
+  }
+  function fillSlot(slot, it) {
+    const p = priceOf(it);
+    slot.replaceChildren(...(p ? [priceText(p)] : []));
+  }
+
+  function drawTotal() {
+    const box = $('#list-total');
+    if (!box) return;
+    const todo = state.items.filter((i) => i.onList && !i.inCart);
+    const priced = todo.filter(priceOf);
+    const cents = priced.reduce((sum, i) => sum + Math.round((priceOf(i).sale || priceOf(i).price) * 100) * packages(i), 0);
+    const skipped = todo.length - priced.length;
+    box.hidden = !priced.length;
+    box.replaceChildren(
+      el('p', {}, el('span', { text: 'Estimated total' }), el('strong', { text: money(cents / 100) })),
+      el('p', { class: 'hint', text: 'Before tax, fees and coupons.' + (priced.some(byWeight) ? ' Items listed by weight count as one package.' : '')
+        + (skipped ? ` ${plural(skipped, 'item')} without a price ${skipped === 1 ? 'is' : 'are'} not counted.` : '') }));
+  }
+
+  function drawPrices() {
+    for (const slot of $$('#list-body .price-slot')) {
+      const it = state.items.find((i) => i.id === slot.dataset.item);
+      if (it) fillSlot(slot, it);
+    }
+    drawTotal();
+  }
+
+  async function loadPrices() {
+    if (priceBusy || tab !== 'list' || document.hidden || !lookupReady() || Date.now() < priceRetry) return;
+    const store = state.settings.storeId;
+    const want = new Map(); // product number -> an item it belongs to
+    for (const it of state.items) {
+      const id = productOf(it);
+      if (!id || !(it.onList || lastOpen(it))) continue;
+      const hit = prices.get(priceKey(id));
+      if (!hit || Date.now() - hit.at > PRICE_FRESH) want.set(id, it);
+    }
+    if (!want.size) return;
+    priceBusy = true;
+    try {
+      const ids = [...want.keys()];
+      const alone = [];
+      for (let i = 0; i < ids.length; i += PRICE_BATCH) {
+        const batch = ids.slice(i, i + PRICE_BATCH);
+        const data = await relay('/prices', { ids: batch.join(','), loc: store });
+        if (store !== state.settings.storeId) return;
+        const got = new Map((Array.isArray(data.prices) ? data.prices : []).map((p) => [p.upc, p]));
+        // If not one of them came with a price, Kroger left prices out: they are asked for singly.
+        const any = [...got.values()].some((p) => p.price > 0);
+        for (const id of batch) {
+          if (any && got.has(id)) notePrice(id, got.get(id));
+          else alone.push(id);
+        }
+        drawPrices();
+      }
+      // Aisle lookups under way bring prices too, so those are not asked for twice.
+      if (alone.length) await chain;
+      const work = async () => {
+        while (alone.length) {
+          const id = alone.shift();
+          const it = want.get(id);
+          const hit = prices.get(priceKey(id));
+          if (hit && Date.now() - hit.at < PRICE_FRESH) continue;
+          const p = it.buyAs ? await productById(id) : await fetchProduct(it.codes[it.codes.length - 1]);
+          if (store !== state.settings.storeId) return;
+          notePrice(id, p);
+          drawPrices();
+        }
+      };
+      await Promise.all([work(), work(), work(), work()]);
+      drawPrices();
+    } catch (err) {
+      priceRetry = Date.now() + 60000; // no signal, or the relay is older: the list works without prices
+    } finally {
+      priceBusy = false;
+    }
+    // Something may have been added meanwhile.
+    if (Date.now() >= priceRetry) loadPrices();
+  }
+
   // ---------- Kroger products while adding ----------
   //
   // Typing in the Add box also searches the store. Prices and stock are only shown,
@@ -2873,21 +2994,21 @@
 
   const productCode = (p) => canonCode(p.upc + checkDigit(p.upc)) || '';
   const money = (n) => '$' + Number(n).toFixed(2);
+  const priceText = (p) => (p.price > 0 ? el('span', { class: 'price' },
+    p.sale > 0 ? [el('span', { text: money(p.sale) }), el('s', { 'aria-label': 'regular price ' + money(p.price), text: money(p.price) })] : el('span', { text: money(p.price) })) : null);
 
   // One Kroger product to tap: picture, full name, size, aisle, price and stock.
   function productButton(p, onclick, notes = []) {
     const spot = productSpot(p);
     const where = spot ? peekStop(spot.area, spot.number) : null;
     const place = where ? (where.id ? stopById(where.id).name : where.name) : '';
-    const price = p.price > 0 ? el('span', { class: 'price' },
-      p.sale > 0 ? [el('span', { text: money(p.sale) }), el('s', { 'aria-label': 'regular price ' + money(p.price), text: money(p.price) })] : el('span', { text: money(p.price) })) : null;
     return el('button', { class: 'btn option cart-option', type: 'button', onclick },
       picture('find-' + p.upc, [p.upc], 'pic-row'),
       el('span', { class: 'cart-option-text' },
         el('span', { text: p.name }),
         el('small', { text: [p.size, place].filter(Boolean).join(' \u00b7 ') }),
         el('span', { class: 'find-tags' },
-          price,
+          priceText(p),
           p.stock === 'TEMPORARILY_OUT_OF_STOCK' ? tag('Out of stock', 'warn') : p.stock === 'LOW' ? tag('Few left', 'warn') : null,
           notes.map((n) => tag(n, 'info')))));
   }
@@ -2936,6 +3057,7 @@
       }
     }
     const was = !!it && it.onList;
+    notePrice(p.upc, p);
     commit(() => {
       if (!it) {
         unfold('buy');
@@ -3861,7 +3983,7 @@
     cart.rows = todo.slice(0, CART_MAX).map((it) => ({
       id: it.id,
       name: it.name,
-      qty: byWeight(it) ? 1 : Math.min(99, Math.max(1, Math.ceil(it.listQty))),
+      qty: packages(it),
       weight: byWeight(it) ? `${fmtQty(it.listQty)} ${it.unit}` : '',
       product: null,
       busy: !!(it.buyAs || it.codes.length),
@@ -3921,7 +4043,17 @@
   }
 
   function updateCart() {
-    const n = cart.rows.filter(willSend).length;
+    const going = cart.rows.filter(willSend);
+    const n = going.length;
+    // Added up in whole cents. Nothing here is saved.
+    const priced = going.filter((r) => r.product.price > 0);
+    const cents = priced.reduce((sum, r) => sum + Math.round((r.product.sale || r.product.price) * 100) * r.qty, 0);
+    const skipped = n - priced.length;
+    $('#cart-total').hidden = !priced.length;
+    $('#cart-total strong').textContent = money(cents / 100);
+    $('#cart-about').hidden = !priced.length;
+    $('#cart-about').textContent = 'The estimate leaves out tax, fees, tips and coupons, and items sold by weight can cost more or less.'
+      + (skipped ? ` ${plural(skipped, 'item')} ${skipped === 1 ? 'has' : 'have'} no price and ${skipped === 1 ? 'is' : 'are'} not counted.` : '');
     const busy = cart.rows.some((r) => r.busy);
     const left = cart.rows.filter((r) => !r.busy && !r.product).length;
     const go = $('#cart-go');
@@ -3951,6 +4083,7 @@
       el('div', { class: 'paste-main' },
         el('span', { class: 'paste-fixed', text: r.name }),
         el('p', { class: 'paste-about', text: r.busy ? 'Looking\u2026' : p ? [p.name, p.size].filter(Boolean).join(' \u00b7 ') : 'No product chosen' }),
+        p ? priceText(p) : null,
         p && !can ? tag(cart.how === 'PICKUP' ? 'Not offered for pickup' : 'Not offered for delivery', 'warn') : null,
         r.weight ? el('p', { class: 'paste-about', text: `Your list says ${r.weight}. Kroger counts packages, so check the number.` }) : null,
         r.busy ? null : el('div', { class: 'cart-line' },
@@ -3998,6 +4131,7 @@
   function choose(r, p) {
     r.product = p;
     r.off = false;
+    notePrice(p.upc, p);
     const it = state.items.find((i) => i.id === r.id);
     if (it && it.buyAs !== p.upc) commit(() => { it.buyAs = p.upc; });
     $('#cart-pick').close();
