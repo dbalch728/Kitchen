@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.16.0">
+<link rel="stylesheet" href="app.css?v=2.17.0">
 </head>
 <body>
 
@@ -276,6 +276,7 @@
         <button id="m-add-btn" class="btn" type="button">Add</button>
       </div>
       <div id="m-suggest" class="chips"></div>
+      <button id="m-pick" class="btn meal-new" type="button">From inventory</button>
     </div>
     <p class="hint">Amounts use the item’s own unit. Tick Uses only some for things like rice or oil: making the meal marks the package open but does not take one away.</p>
     <div class="dialog-actions">
@@ -462,6 +463,28 @@
 </dialog>
 
 <!-- Everything the app remembers that is not on the list -->
+<dialog id="mpick-dialog" aria-labelledby="mpick-title">
+  <div class="dialog-body">
+    <div class="past-top">
+      <h2 id="mpick-title" tabindex="-1" autofocus>From inventory</h2>
+      <input id="mpick-search" type="search" placeholder="Search inventory" aria-label="Search inventory" autocomplete="off">
+      <div id="mpick-filter" class="segmented" role="group" aria-label="Storage location">
+        <button type="button" data-loc="all" aria-pressed="true">All</button>
+        <button type="button" data-loc="pantry" aria-pressed="false">Pantry</button>
+        <button type="button" data-loc="fridge" aria-pressed="false">Fridge</button>
+        <button type="button" data-loc="freezer" aria-pressed="false">Freezer</button>
+      </div>
+    </div>
+    <div id="mpick-list"></div>
+    <button id="mpick-out" class="btn meal-new" type="button" hidden></button>
+    <div class="dialog-actions">
+      <button id="mpick-cancel" class="btn" type="button">Cancel</button>
+      <span class="spacer"></span>
+      <button id="mpick-go" class="btn primary" type="button">Add to meal</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="past-dialog" aria-labelledby="past-title">
   <div class="dialog-body">
     <div class="past-top">
@@ -614,6 +637,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.16.0"></script>
+<script src="app.js?v=2.17.0"></script>
 </body>
 </html>

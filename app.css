@@ -627,9 +627,11 @@ dialog .segmented button { font-size: 13px; }
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
-#past-list .group { margin-top: 14px; }
-#past-list .group:first-child { margin-top: 0; }
-#past-list .empty { padding: 28px 12px; }
+#past-list .group, #mpick-list .group { margin-top: 14px; }
+#past-list .group:first-child, #mpick-list .group:first-child { margin-top: 0; }
+#past-list .empty, #mpick-list .empty { padding: 28px 12px; }
+.past-row:disabled { cursor: default; opacity: 1; }
+.past-row:disabled .past-mark { border-color: var(--border); background: none; color: var(--muted); }
 .past-row {
   width: 100%;
   border: 0;

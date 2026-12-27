@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.16.0'; // sw.js holds the same number
+  const APP_VERSION = '2.17.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -2622,6 +2622,7 @@
     else if (tab === 'expiring') renderExpiring();
     else renderSetup();
     if ($('#past-dialog').open) renderPast();
+    if ($('#mpick-dialog').open) drawPick();
     drawKeep();
     drawScanHome();
     drawShare();
@@ -3526,6 +3527,99 @@
       .slice(0, 6);
     $('#m-suggest').replaceChildren(...list.map((it) => el('button', { class: 'chip', type: 'button', text: it.name, onclick: () => addPart(it.name) })));
   }
+
+  // ----- Picking several from the inventory at once -----
+
+  let mealPick = null; // { ids, loc, out } while the list is open
+
+  function openPick() {
+    mealPick = { ids: new Set(), loc: 'all', out: false };
+    $('#mpick-search').value = '';
+    drawPick();
+    $('#mpick-dialog').showModal();
+    $('#mpick-dialog').scrollTop = 0;
+  }
+
+  // The checked items that can still be added: sharing may have removed or added one meanwhile.
+  const picked = () => [...mealPick.ids].map((id) => state.items.find((i) => i.id === id)).filter((it) => it && !inDraft(it));
+
+  function drawPick() {
+    const dlg = $('#mpick-dialog');
+    const list = $('#mpick-list');
+    const q = $('#mpick-search').value.trim().toLowerCase();
+    const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+    const scrolled = dlg.scrollTop;
+    $$('#mpick-filter button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.loc === mealPick.loc)));
+
+    const known = state.items.filter((i) => i.tracked);
+    const match = known.filter((i) => (mealPick.loc === 'all' || i.location === mealPick.loc) && (!q || searchText(i).includes(q))).sort(byName);
+    const have = match.filter((i) => i.qty > 0);
+    const out = match.filter((i) => i.qty <= 0);
+
+    const nodes = [];
+    for (const loc of LOCATIONS) {
+      const rows = have.filter((i) => i.location === loc.id);
+      if (!rows.length) continue;
+      if (mealPick.loc === 'all') nodes.push(groupHeader(loc.name, { count: rows.length }));
+      nodes.push(card(rows.map(pickRow)));
+    }
+    if (mealPick.out && out.length) nodes.push(groupHeader('Out', { count: out.length }), card(out.map(pickRow)));
+    if (!nodes.length) {
+      nodes.push(!known.length
+        ? emptyState('Nothing here yet', 'Your inventory is empty. You can still type items into the meal.')
+        : q ? emptyState('No matches', 'Nothing you have in stock matches that search.')
+          : emptyState('Nothing in stock here', 'Try another place, or show the items you are out of.'));
+    }
+    list.replaceChildren(...nodes);
+
+    $('#mpick-out').hidden = !out.length;
+    $('#mpick-out').textContent = mealPick.out ? 'Hide items I\u2019m out of' : `Show items I\u2019m out of (${out.length})`;
+    const n = picked().length;
+    $('#mpick-go').textContent = n ? `Add to meal (${n})` : 'Add to meal';
+    $('#mpick-go').disabled = !n;
+
+    dlg.scrollTop = scrolled;
+    if (focused) {
+      const again = $$('.past-row', list).find((r) => r.dataset.id === focused);
+      if (again) again.focus({ preventScroll: true });
+    }
+  }
+
+  function pickRow(it) {
+    const there = inDraft(it);
+    const on = !there && mealPick.ids.has(it.id);
+    const words = [it.qty > 0 ? `Have ${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''}${it.open > 0 ? ', ' + openText(it) : ''}` : 'Out'];
+    if (brandText(it)) words.unshift(brandText(it));
+    return el('button', {
+      class: 'row past-row' + (on ? ' is-added' : ''),
+      type: 'button',
+      dataset: { id: it.id },
+      disabled: there,
+      'aria-pressed': String(there || on),
+      onclick: () => { if (!mealPick.ids.delete(it.id)) mealPick.ids.add(it.id); drawPick(); },
+    },
+      pastPic(it),
+      el('span', { class: 'row-main' },
+        el('span', { class: 'row-name', text: it.name }),
+        el('span', { class: 'row-sub' }, el('span', { text: words.join(' \u00b7 ') }))),
+      el('span', { class: 'past-mark', text: there ? 'In meal' : on ? '\u2713 Picked' : '+ Pick' }));
+  }
+
+  function addPicked() {
+    const items = picked();
+    const room = PARTS_MAX - mealDraft.parts.length;
+    const first = mealDraft.parts.length;
+    for (const it of items.slice(0, room)) mealDraft.parts.push({ item: it.id, name: it.name, qty: 1, some: false });
+    $('#mpick-dialog').close();
+    drawMealParts();
+    drawMealSuggest();
+    showError('#m-error', items.length > room ? `A meal can hold ${PARTS_MAX} items, so ${items.length - room} of them ${items.length - room === 1 ? 'was' : 'were'} not added.` : '');
+    // Straight to the first new one, to set its amount.
+    const row = $$('#m-parts .meal-part')[first];
+    if (items.length > room) $('#meal-dialog').scrollTop = 0;
+    else if (row) row.scrollIntoView({ block: 'center' });
+  }
+
   function addPart(raw) {
     const name = str(raw, NAME_MAX);
     if (!name) return;
@@ -5064,6 +5158,12 @@
   $('#m-delete').addEventListener('click', deleteMeal);
   $('#m-add').addEventListener('input', drawMealSuggest);
   $('#m-add').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addPart($('#m-add').value); } });
+  $('#m-pick').addEventListener('click', openPick);
+  $('#mpick-search').addEventListener('input', drawPick);
+  $$('#mpick-filter button').forEach((b) => b.addEventListener('click', () => { mealPick.loc = b.dataset.loc; drawPick(); }));
+  $('#mpick-out').addEventListener('click', () => { mealPick.out = !mealPick.out; drawPick(); });
+  $('#mpick-cancel').addEventListener('click', () => $('#mpick-dialog').close());
+  $('#mpick-go').addEventListener('click', addPicked);
   $('#m-add-btn').addEventListener('click', () => addPart($('#m-add').value));
   $('#make-form').addEventListener('submit', makeMeal);
   $('#make-cancel').addEventListener('click', () => $('#make-dialog').close());
