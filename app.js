@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.10.0'; // sw.js holds the same number
+  const APP_VERSION = '2.11.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -1133,15 +1133,22 @@
     return it;
   }
 
+  // The section picked at the top of Inventory: scans made from there go into it.
+  const scanInto = () => (tab === 'stock' && stockFilter !== 'all' ? stockFilter : '');
+
   // What one scan does to an item, by the scanner's current setting. Returns the line to show.
   function applyScan(it) {
     if (scan.mode === 'in') {
       it.tracked = true;
       markBought(it);
+      // An item has one place, so one that is still in stock elsewhere is not moved.
+      const into = scanInto();
+      if (into && it.qty <= 0) it.location = into;
+      const elsewhere = into && it.location !== into ? `, still kept in the ${locName(it.location).toLowerCase()}` : '';
       setQty(it, it.qty + 1);
       it.homeSet = true; // its place is shown below the scan
       scan.home = it.id;
-      return `${it.name}: ${fmtQty(it.qty)} in stock now`;
+      return `${it.name}: ${fmtQty(it.qty)} in stock now${elsewhere}`;
     }
     if (scan.mode === 'out') {
       if (!it.tracked || it.qty <= 0) return `${it.name}: none in stock to use`;
@@ -1228,6 +1235,8 @@
     scan.home = '';
     drawScanHome();
     scan.mode = mode;
+    $('#scan-into').hidden = mode !== 'in' || !scanInto();
+    $('#scan-into').textContent = scanInto() ? `Adding to: ${locName(scanInto())}` : '';
     $$('#scan-mode button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
   }
   function setScanStatus(text, undoSnap, it) {
