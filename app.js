@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.19.0'; // sw.js holds the same number
+  const APP_VERSION = '2.19.1'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -3652,29 +3652,72 @@
     const t = String(u).toLowerCase().replace(/[^a-z ]/g, '').trim();
     return UNIT_WORDS[t] || (t.length > 3 ? t.replace(/(x|ch|sh|s)es$/, '$1').replace(/([^s])s$/, '$1') : t.replace(/^(\w{2,})s$/, '$1'));
   };
-  // Words for a whole package or a single one, as this app counts.
-  const WHOLE = new Set(['', 'item', 'each', 'ct', 'count', 'piece', 'whole', 'can', 'jar', 'box', 'bag', 'bottle', 'package', 'pkg', 'pack', 'packet', 'carton', 'loaf', 'bunch', 'head', 'tub', 'container', 'stick', 'unit', 'na', 'none']);
+  // Kitchen measures: parts of a package, so they cannot be counted against one. Any other word
+  // (can, roll, shaker) is taken as a whole package.
+  const MEASURES = new Set(['cup', 'c', 'tablespoon', 'tbsp', 'tbs', 'teaspoon', 'tsp', 'g', 'gram', 'kg', 'kilogram', 'mg', 'ml', 'milliliter', 'l', 'liter', 'litre', 'oz', 'lb', 'fl oz', 'fluid oz', 'fluid ounce', 'floz', 'pint', 'pt', 'quart', 'qt', 'gallon', 'gal', 'pinch', 'dash', 'splash', 'drizzle', 'drop', 'handful', 'clove', 'slice', 'sprig', 'stalk', 'leaf', 'leave', 'stick', 'scoop', 'serving', 'spoonful', 'inch', 'strip', 'wedge']);
+  // Words for single things, which may be fewer than a package holds.
+  const SINGLES = new Set(['each', 'ea', 'piece', 'pc', 'ct', 'count', 'whole', 'item', 'unit']);
 
-  // One line of a meal, tied to an item already kept when the name is the same but for case, marks or word endings.
+  // Whether an amount in one unit can be used as it is for an item counted in another.
+  function sameCount(from, to) {
+    if (from === to || from === '') return true;
+    if (MEASURES.has(from) || MEASURES.has(to)) return false;
+    return !(SINGLES.has(from) && to && !SINGLES.has(to));
+  }
+
+  // The items a name in a reply can stand for: the same words, or the same but for the item's brand in front.
+  function ideaItems(name) {
+    const exact = findByName(name);
+    if (exact) return [exact];
+    const key = (list) => [...list].sort().join(' ');
+    const want = key(wordsOf(name));
+    if (!want) return [];
+    const same = state.items.filter((i) => key(wordsOf(i.name)) === want);
+    if (same.length) return same;
+    return state.items.filter((i) => {
+      const words = wordsOf(i.name);
+      const brand = wordsOf(i.brand);
+      const marked = /^[^\u00ae\u2122]{1,40}[\u00ae\u2122]\s*(.+)$/.exec(i.name); // "Kroger\u00ae Black Beans"
+      return (brand.length && words.length > brand.length && brand.every((w, n) => words[n] === w) && key(words.slice(brand.length)) === want)
+        || (marked && key(wordsOf(marked[1])) === want);
+    }).sort((a, b) => ((b.tracked && b.qty > 0) - (a.tracked && a.qty > 0)) || byName(a, b));
+  }
+
+  // One line of a meal, tied to the item it stands for.
   function ideaPart(rawName, rawQty, rawUnit) {
     const name = str(rawName.replace(/[*_`]/g, '').replace(/^\[.\]\s*/, ''), NAME_MAX);
     if (!name) return null;
-    const words = wordsOf(name).sort().join(' ');
-    const same = words ? state.items.filter((i) => wordsOf(i.name).sort().join(' ') === words) : [];
-    const it = findByName(name) || (same.length === 1 ? same[0] : null);
-    const said = str(rawUnit.replace(/[*_`]/g, ''), 30);
-    const from = unitWord(said);
-    let qty = ideaAmount(rawQty);
-    const spoken = [str(rawQty, 20), said].filter(Boolean).join(' ');
+    const fits = ideaItems(name);
+    const said = { qty: str(rawQty, 20), unit: str(rawUnit.replace(/[*_`]/g, ''), 30) };
+    return ideaFor(name, fits[0] || null, said, fits.map((i) => i.id));
+  }
+
+  function ideaFor(name, it, said, fits) {
+    const from = unitWord(said.unit);
+    const to = it ? unitWord(it.unit) : '';
+    let qty = ideaAmount(said.qty);
     let note = '';
     if (qty != null) {
-      const to = it ? unitWord(it.unit) : '';
       if (from === 'oz' && to === 'lb') qty = Math.max(0.01, Math.round((qty / 16) * 100) / 100);
       else if (from === 'lb' && to === 'oz') qty *= 16;
-      else if (from !== to && !(WHOLE.has(from) && (WHOLE.has(to) || from === ''))) { qty = null; note = `The recipe says ${spoken}.`; }
+      else if (!sameCount(from, to)) { qty = null; note = `The recipe says ${[said.qty, said.unit].filter(Boolean).join(' ')}.`; }
     }
     if (!it) note = [note, 'Not one of your items yet.'].filter(Boolean).join(' ');
-    return { item: it ? it.id : '', name: it ? it.name : name, qty: qty == null ? 1 : qty, some: qty == null, note };
+    return { item: it ? it.id : '', name: it ? it.name : name, qty: qty == null ? 1 : qty, some: qty == null, note, idea: { name, said, fits } };
+  }
+
+  // More than one item fits a line: which one is meant?
+  async function changeIdea(p) {
+    const { name, said, fits } = p.idea;
+    const open = fits.map((id) => state.items.find((i) => i.id === id)).filter(Boolean);
+    const id = await choiceDialog('Which one?', `The recipe says ${name}.`, open.map((i) => [i.id, i.name, i.tracked ? (i.qty > 0 ? `Have ${fmtQty(i.qty)}${i.unit ? ' ' + i.unit : ''}` : 'Out') : 'Not kept in inventory']));
+    const it = id && state.items.find((i) => i.id === id);
+    const at = mealDraft.parts.indexOf(p);
+    if (!it || at < 0 || it === partItem(p)) return;
+    if (inDraft(it)) { toast(`${it.name} is already in this meal`); return; }
+    mealDraft.parts[at] = ideaFor(name, it, said, fits);
+    drawMealParts();
+    drawMealSuggest();
   }
 
   // The meals in a pasted reply: lines "MEAL: name", each followed by "item | amount | unit".
@@ -3794,7 +3837,9 @@
           qty,
           el('span', { class: 'meal-unit', text: it ? it.unit : '' }),
           el('label', { class: 'meal-some' }, some, 'Uses only some')),
-        p.note ? el('p', { class: 'hint', text: p.note }) : null);
+        p.note ? el('p', { class: 'hint', text: p.note }) : null,
+        p.idea && p.idea.fits.length > 1 ? el('p', { class: 'hint' }, `${p.idea.fits.length} of your items fit. `,
+          el('button', { class: 'tag-btn', type: 'button', text: 'Change item', 'aria-label': 'Change item: ' + p.name, onclick: () => changeIdea(p) })) : null);
     }));
   }
 
