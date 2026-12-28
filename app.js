@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.20.0'; // sw.js holds the same number
+  const APP_VERSION = '2.21.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -99,6 +99,60 @@
     return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
   };
   const fmtQty = (n) => String(Math.round(n * 100) / 100);
+
+  // ----- Amounts as people say them -----
+
+  const FRACTIONS = [[0.125, '\u215b'], [0.25, '\u00bc'], [1 / 3, '\u2153'], [0.375, '\u215c'], [0.5, '\u00bd'], [0.625, '\u215d'], [2 / 3, '\u2154'], [0.75, '\u00be'], [0.875, '\u215e']];
+  // 1.5 as "1\u00bd"; an amount that is no such fraction stays a decimal.
+  function fracQty(n) {
+    const whole = Math.floor(n + 1e-9);
+    const hit = FRACTIONS.find(([v]) => Math.abs(n - whole - v) < 0.006);
+    return hit ? (whole || '') + hit[1] : fmtQty(n);
+  }
+  // The nearest simple fraction, for things not sold by weight.
+  function nearQty(n) {
+    const whole = Math.floor(n + 1e-9);
+    const near = [0, 1, ...FRACTIONS.map(([v]) => v)].sort((a, b) => Math.abs(n - whole - a) - Math.abs(n - whole - b))[0];
+    return Math.max(0.13, Math.round((whole + near) * 100) / 100);
+  }
+  // Decimals in cooking steps, such as "0.5 cup". Prices and version-like numbers are left alone.
+  const fracWords = (text) => text.replace(/(^|[^\d.$])(\d*\.\d{1,3})(?![\d.%]*\d|%)/g, (all, before, n) => before + (/[^\d.]/.test(fracQty(Number(n))) ? fracQty(Number(n)) : n));
+
+  const byWeight = (it) => /^(lbs?|pounds?|oz|ounces?|g|grams?|kg)\.?$/i.test(it.unit);
+  const PACK_UNITS = /^(packages?|pkgs?|packs?|cartons?|box|boxes|bags?|containers?|bundles?)\.?$/i;
+
+  // The pieces in a package, from a name like "Tortillas, 10 Count"; 0 when the name does not say.
+  function packSize(it) {
+    if (it.unit && !PACK_UNITS.test(it.unit)) return 0;
+    const said = new Set([...it.name.matchAll(/(?:^|[^\d.])(\d{1,3})[\s-]*(?:count|ct|pack|pk)\b/gi)].map((m) => Number(m[1])));
+    const n = said.size === 1 ? [...said][0] : 0;
+    return n >= 2 && n <= 96 ? n : 0;
+  }
+  // Someone who counts single eggs has 12 of a "12 Count": far more than anyone has cartons.
+  const looseCount = (it) => !it.unit && packSize(it) > 0 && it.qty >= Math.max(4, packSize(it) / 2);
+  const packOf = (it) => (it && !looseCount(it) ? packSize(it) : 0);
+  const piecesIn = (qty, pack) => Math.round(qty * pack);
+  const packQty = (pieces, pack) => Math.round((pieces / pack) * 100) / 100;
+
+  // How much of an item there is: "2 cans", "\u00bd jar", "6 of 10".
+  function amountText(it) {
+    const pack = packOf(it);
+    const whole = Math.floor(it.qty + 1e-9);
+    if (pack && it.qty - whole > 0.001) {
+      const left = piecesIn(it.qty, pack) - whole * pack;
+      return left <= 0 ? String(whole || 'A little') : left >= pack ? String(whole + 1) : `${whole ? whole + ' and ' : ''}${left} of ${pack}`;
+    }
+    const exact = fracQty(it.qty);
+    if (byWeight(it) || !exact.includes('.')) return exact;
+    return 'about ' + fracQty(nearQty(it.qty));
+  }
+  const stockText = (it) => amountText(it) + (it.unit && !/ of /.test(amountText(it)) ? ' ' + it.unit : '');
+
+  // Single pieces counted down below half a package would look like packages, so the unit says what they are.
+  function keepLoose(it, next) {
+    if (looseCount(it) && next > 0 && !looseCount({ ...it, qty: next })) it.unit = 'ct';
+  }
+
   const NAME_MAX = 200; // characters in an item's name; Kroger's own names run past 100
   const tidyText = (v, max) => str(v, max).replace(/\s+/g, ' ').trim();
   const plainText = (v) => v.replace(/[\u00ae\u2122\u00a9]/g, '').replace(/\s+/g, ' ').trim().toLowerCase(); // for comparing
@@ -810,8 +864,8 @@
     return e;
   }
 
-  const RELAY_CODES = ['epoch', 'nodb', 'connect', 'refused', 'turned', 'unsure'];
-  async function relay(path, params, override, body, keepalive) {
+  const RELAY_CODES = ['epoch', 'nodb', 'connect', 'refused', 'turned', 'unsure', 'noai', 'spent', 'busy'];
+  async function relay(path, params, override, body, keepalive, wait = 15000) {
     const r = override || getRelay();
     if (!r.url || !r.key) throw relayError('setup', 'The Kroger lookup is not set up yet.');
     let target;
@@ -822,7 +876,7 @@
     }
     for (const [k, v] of Object.entries(params || {})) target.searchParams.set(k, v);
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15000);
+    const timer = setTimeout(() => ctrl.abort(), wait);
     let res;
     try {
       const init = { headers: { 'x-app-key': r.key }, signal: ctrl.signal, cache: 'no-store' };
@@ -1155,13 +1209,14 @@
       setQty(it, it.qty + 1);
       it.homeSet = true; // its place is shown below the scan
       scan.home = it.id;
-      return `${it.name}: ${fmtQty(it.qty)} in stock now${elsewhere}`;
+      return `${it.name}: ${amountText(it)} in stock now${elsewhere}`;
     }
     if (scan.mode === 'out') {
       if (!it.tracked || it.qty <= 0) return `${it.name}: none in stock to use`;
       const wasOnList = it.onList;
+      keepLoose(it, it.qty - 1);
       setQty(it, Math.max(0, it.qty - 1));
-      return `${it.name}: ${fmtQty(it.qty)} left` + (!wasOnList && it.onList ? ', added to your list' : '');
+      return `${it.name}: ${amountText(it)} left` + (!wasOnList && it.onList ? ', added to your list' : '');
     }
     if (it.onList) return `${it.name} is already on your list`;
     putOnList(it);
@@ -2648,7 +2703,7 @@
   function stepper(o) {
     return el('div', { class: 'stepper' },
       el('button', { type: 'button', class: o.minusRemoves ? 'is-remove' : '', 'aria-label': o.minusLabel, disabled: !!o.minusDisabled, onclick: o.onMinus, text: o.minusRemoves ? '\u00d7' : '\u2212' }),
-      el('span', { class: 'stepper-value' }, fmtQty(o.value), o.unit ? el('small', { text: ' ' + o.unit }) : null),
+      el('span', { class: 'stepper-value' }, o.text || fmtQty(o.value), o.unit ? el('small', { text: ' ' + o.unit }) : null),
       el('button', { type: 'button', 'aria-label': o.plusLabel, onclick: o.onPlus, text: '+' }));
   }
 
@@ -2742,7 +2797,7 @@
         el('span', { class: 'row-name', text: it.name }),
         el('span', { class: 'row-sub' },
           brandText(it) ? el('span', { class: 'brand', text: brandText(it) }) : null,
-          el('span', { text: `Have ${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''}` }),
+          el('span', { text: `Have ${stockText(it)}` }),
           el('span', { text: stop ? stop.name : 'No area yet' }),
           shelf ? el('span', { class: 'shelf', text: shelf }) : null,
           priceSlot(it)))),
@@ -3098,7 +3153,7 @@
     const stock = { TEMPORARILY_OUT_OF_STOCK: 'Out of stock', LOW: 'Few left', HIGH: 'In stock' }[p.stock] || '';
     const facts = [
       ['Size', p.size], ['Brand', p.brand], ['Where', productPlace(p)], ['Stock', stock],
-      ['At home', it && it.tracked ? (it.qty > 0 ? `${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''}${it.open > 0 ? ', ' + openText(it) : ''}` : 'None') : ''],
+      ['At home', it && it.tracked ? (it.qty > 0 ? `${stockText(it)}${it.open > 0 ? ', ' + openText(it) : ''}` : 'None') : ''],
     ].filter(([, text]) => text);
     $('#product-facts').replaceChildren(...facts.flatMap(([k, text]) => [el('dt', { text: k }), el('dd', { text })]));
     $('#product-link').href = KROGER_PAGE + p.upc;
@@ -3121,7 +3176,7 @@
       ...find.list.map((p) => {
         const code = productCode(p);
         const it = code && findByCode(code);
-        const b = productButton(p, () => openProduct(p), it && it.tracked && it.qty > 0 ? ['Have ' + fmtQty(it.qty)] : []);
+        const b = productButton(p, () => openProduct(p), it && it.tracked && it.qty > 0 ? ['Have ' + amountText(it)] : []);
         b.dataset.key = p.upc;
         return el('div', { class: 'find-row' }, b, productControl(p));
       }),
@@ -3211,11 +3266,18 @@
     });
   }
 
+  // Under the amount in the item form: what part of a package means in pieces.
+  function drawPieces(it) {
+    const text = packOf(it) && it.qty % 1 ? amountText(it) : '';
+    $('#f-pieces').hidden = !text;
+    $('#f-pieces').textContent = text ? `That is ${text} pieces.` : '';
+  }
+
   function keepHint(it) {
     if (!(it.min > 0)) return 'Off. Tap + to have it add itself to your list when you run low.';
     let tail = '';
     if (isLow(it) && it.onList && !it.inCart) tail = it.auto ? ', so it is on your list' : `, so your list says buy ${fmtQty(it.listQty)}`;
-    return `Goes on your list when you have fewer than ${fmtQty(it.min)}. You have ${fmtQty(it.qty)} now${tail}.`;
+    return `Goes on your list when you have fewer than ${fmtQty(it.min)}. You have ${amountText(it)} now${tail}.`;
   }
 
   function drawKeep() {
@@ -3358,7 +3420,7 @@
     const words = [];
     if (mode === 'recent' && it.bought) words.push(boughtText(it));
     else if (mode !== 'category') words.push(catName(it.categoryId));
-    if (it.tracked && it.qty > 0) words.push(`${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''} in stock${it.open > 0 ? ', ' + openText(it) : ''}`);
+    if (it.tracked && it.qty > 0) words.push(`${stockText(it)} in stock${it.open > 0 ? ', ' + openText(it) : ''}`);
     if (brandText(it)) words.unshift(brandText(it));
     const tags = [
       it.tracked && it.qty <= 0 ? tag('Out', 'danger') : null,
@@ -3476,7 +3538,8 @@
           it.onList ? null : el('button', { class: 'tag-btn', type: 'button', text: 'Add to list', 'aria-label': 'Add to list: ' + it.name, onclick: () => listFromStock(it) })) : null),
       stepper({
         value: it.qty,
-        unit: it.unit,
+        text: amountText(it),
+        unit: / of /.test(amountText(it)) ? '' : it.unit,
         minusDisabled: it.qty <= 0,
         minusLabel: 'Use one: ' + it.name,
         plusLabel: 'Add one: ' + it.name,
@@ -3487,7 +3550,7 @@
 
   function changeStock(it, q) {
     const wasOnList = it.onList;
-    commit(() => setQty(it, q));
+    commit(() => { if (q < it.qty) keepLoose(it, q); setQty(it, q); });
     if (!wasOnList && it.onList) toast(`${it.name} is low, so it was added to your list`);
   }
 
@@ -3511,6 +3574,8 @@
   }
 
   function renderMeals() {
+    const r = getRelay();
+    $('#here-open').hidden = !r.url || !r.key;
     const body = $('#meals-body');
     if (!state.meals.length) {
       body.replaceChildren(emptyState('No meals yet', 'A meal is a group of items you use together. Make one, then tap Make it when you cook and its items come out of your inventory.'));
@@ -3576,9 +3641,13 @@
   const IDEA_LINE = 'item | amount | unit';
   const IDEA_NAME = '(name of the meal)';
 
-  function ideaQuestion(note) {
-    const have = state.items.filter((i) => i.tracked && i.qty > 0)
-      .sort((a, b) => (a.expiry || '9').localeCompare(b.expiry || '9') || byName(a, b));
+  const IDEA_NUMBERED = 'number | ' + IDEA_LINE;
+  const ideaStock = () => state.items.filter((i) => i.tracked && i.qty > 0)
+    .sort((a, b) => (a.expiry || '9').localeCompare(b.expiry || '9') || byName(a, b));
+
+  // With "numbered", each item has a number for the reply to name it by, whatever the AI does to its name.
+  function ideaQuestion(note, numbered) {
+    const have = ideaStock();
     return [
       'Suggest 3 meals I can cook at home, using mostly what I have. Use what expires soonest first, and do not use fresh food that is past its date.',
       ...(note ? ['Also: ' + note] : []),
@@ -3586,12 +3655,14 @@
       'Give short cooking steps for each meal. Then, at the end of your reply, list each meal once more in exactly this layout, so that my app can read it:',
       '',
       'MEAL: ' + IDEA_NAME,
-      '- ' + IDEA_LINE,
+      '- ' + (numbered ? IDEA_NUMBERED : IDEA_LINE),
       '',
-      'In that layout, for things I have, use the exact name and unit from my list, and a plain number for the amount, such as 0.5. For things used a little at a time, such as oil, spices or rice, write "some" as the amount. Include what I would need to buy.',
+      (numbered ? 'In that layout, "number" is the number in front of the item in my list, such as #7, or "buy" for things I do not have. For things I have,' : 'In that layout, for things I have,')
+        + ' use the exact name and unit from my list, and a plain number for the amount. For items my list counts in pieces, give the number of pieces, such as 4. For part of a can, jar or package, use 0.25, 0.33, 0.5, 0.67 or 0.75. For things used a little at a time, such as oil, spices or rice, write "some" as the amount. Include what I would need to buy.',
+      'In the cooking steps, write amounts the way a cook would say them, such as 4 tortillas, 1/2 jar or 1 1/2 lb, and never as decimals.',
       '',
       `Today is ${toISO(new Date())}. What I have:`,
-      ...have.map((i) => `- ${i.name}: ${fmtQty(i.qty)}${i.unit ? ' ' + i.unit : ''}${i.open > 0 ? ', ' + openText(i) : ''}${i.expiry ? ', expires ' + i.expiry : ''}`),
+      ...have.map((i, n) => `${numbered ? '#' + (n + 1) : '-'} ${i.name}: ${packOf(i) ? plural(piecesIn(i.qty, packOf(i)), 'piece') : fmtQty(i.qty) + (i.unit ? ' ' + i.unit : '')}${i.open > 0 ? ', ' + openText(i) : ''}${i.expiry ? ', expires ' + i.expiry : ''}`),
     ].join('\n');
   }
 
@@ -3701,11 +3772,72 @@
     openIdeas(true);
   }
 
+  // ----- Ideas without leaving the app, by way of the relay -----
+
+  let hereRun = 0; // goes up when a request is dropped, so that its answer is ignored
+  let hereBusy = false;
+
+  function openHere() {
+    showError('#here-error', '');
+    drawHere();
+    $('#here-dialog').showModal();
+    $('#here-dialog').scrollTop = 0;
+  }
+
+  function drawHere() {
+    $('#here-busy').hidden = !hereBusy;
+    $('#here-go').disabled = hereBusy;
+    $('#here-note').disabled = hereBusy;
+    $('#here-close').textContent = hereBusy ? 'Stop' : 'Close';
+  }
+
+  function stopHere() {
+    hereRun++;
+    hereBusy = false;
+    drawHere();
+  }
+
+  async function startHere() {
+    const run = ++hereRun;
+    const ids = ideaStock().map((i) => i.id);
+    hereBusy = true;
+    showError('#here-error', '');
+    drawHere();
+    let awake = null;
+    try { awake = await navigator.wakeLock.request('screen'); } catch (err) { /* not needed, only nicer */ }
+    let text = '';
+    let problem = '';
+    try {
+      const data = await relay('/ideas', null, null, { question: ideaQuestion(str($('#here-note').value, 200), true) }, false, 120000);
+      text = typeof data.text === 'string' ? data.text : '';
+    } catch (err) {
+      problem = err.code === 'network' ? 'No answer came. Check your signal, keep Kitchen open while it works, and try again.'
+        : err.status === 404 || err.status === 405 ? 'The relay is an older version without meal ideas. Update it in Cloudflare.' : err.message;
+    }
+    if (awake) awake.release().catch(() => {});
+    if (run !== hereRun) return;
+    stopHere();
+    const found = problem ? [] : readIdeas(text, ids);
+    if (!found.length) {
+      showError('#here-error', problem || 'The answer had no meals the app could read. Try again.');
+      return;
+    }
+    $('#here-dialog').close();
+    openIdeas(false, { found, text });
+  }
+
+  // The part of a reply meant for reading: the steps, without the list for the app.
+  function ideaSteps(text) {
+    const at = text.search(/^[\s*#_]*MEAL:/m);
+    const steps = (at < 0 ? text : text.slice(0, at)).replace(/\*\*|__|^#+\s*/gm, '').replace(/^[-*_\s]*$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+    return fracWords(steps).length > 80 && !steps.startsWith(ideaQuestion('').slice(0, 40)) ? fracWords(steps) : '';
+  }
+
   // ----- Reading the reply -----
 
   // "1/2", "1 1/2", "\u00bd", "2-3" (the larger) or 0.5; null for "some" and "to taste".
   function ideaAmount(raw) {
-    const t = String(raw).replace(/([\d]*)\s*([\u00bc\u00bd\u00be\u2153\u2154])/g, (all, whole, f) => String(num(whole) + { '\u00bc': 0.25, '\u00bd': 0.5, '\u00be': 0.75, '\u2153': 0.33, '\u2154': 0.67 }[f])).trim();
+    const t = String(raw).replace(/([\d]*)\s*([\u00bc-\u00be\u2153\u2154\u215b-\u215e])/g, (all, whole, f) => String(num(whole) + Math.round(FRACTIONS.find((x) => x[1] === f)[0] * 100) / 100)).trim();
     const one = (x) => {
       const m = /^(?:(\d+)\s+)?(\d+)\s*\/\s*(\d+)$/.exec(x);
       if (m) return Number(m[3]) ? num(m[1]) + Number(m[2]) / Number(m[3]) : 0;
@@ -3714,6 +3846,9 @@
     const n = Math.max(...t.replace(/^(about|approx\.?|~)\s*/i, '').split(/\s*(?:-|\u2013|to)\s*/).map(one));
     return n > 0 && n < 1000 ? Math.max(0.01, Math.round(n * 100) / 100) : null;
   }
+
+  // An amount typed into a meal: 2, 0.5, 1/2 or \u00bd; 0 when it is not one.
+  const typedAmount = (v) => { const t = v.trim().replace(',', '.').replace(/\.$/, ''); return Number(t) === 0 ? 0 : ideaAmount(t) || 0; };
 
   const UNIT_WORDS = { lb: 'lb', lbs: 'lb', pound: 'lb', pounds: 'lb', oz: 'oz', ounce: 'oz', ounces: 'oz' };
   const unitWord = (u) => {
@@ -3752,10 +3887,10 @@
   }
 
   // One line of a meal, tied to the item it stands for.
-  function ideaPart(rawName, rawQty, rawUnit) {
+  function ideaPart(rawName, rawQty, rawUnit, given) {
     const name = str(rawName.replace(/[*_`]/g, '').replace(/^\[.\]\s*/, ''), NAME_MAX);
     if (!name) return null;
-    const fits = ideaItems(name);
+    const fits = given ? [given] : ideaItems(name);
     const said = { qty: str(rawQty, 20), unit: str(rawUnit.replace(/[*_`]/g, ''), 30) };
     return ideaFor(name, fits[0] || null, said, fits.map((i) => i.id));
   }
@@ -3765,10 +3900,16 @@
     const to = it ? unitWord(it.unit) : '';
     let qty = ideaAmount(said.qty);
     let note = '';
+    const pack = packOf(it);
     if (qty != null) {
-      if (from === 'oz' && to === 'lb') qty = Math.max(0.01, Math.round((qty / 16) * 100) / 100);
+      if (pack && !MEASURES.has(from)) {
+        // Pieces, unless it plainly means packages.
+        const packs = PACK_UNITS.test(from) || (qty < 1 && !SINGLES.has(from));
+        qty = packQty(Math.max(1, packs ? piecesIn(qty, pack) : Math.round(qty)), pack);
+      } else if (from === 'oz' && to === 'lb') qty = Math.max(0.01, Math.round((qty / 16) * 100) / 100);
       else if (from === 'lb' && to === 'oz') qty *= 16;
-      else if (!sameCount(from, to)) { qty = null; note = `The recipe says ${[said.qty, said.unit].filter(Boolean).join(' ')}.`; }
+      else if (!sameCount(from, to)) { qty = null; note = `The recipe says ${[fracWords(said.qty), said.unit].filter(Boolean).join(' ')}.`; }
+      else if (from !== 'lb' && from !== 'oz' && !(it && byWeight(it))) qty = nearQty(qty);
     }
     if (!it) note = [note, 'Not one of your items yet.'].filter(Boolean).join(' ');
     return { item: it ? it.id : '', name: it ? it.name : name, qty: qty == null ? 1 : qty, some: qty == null, note, idea: { name, said, fits } };
@@ -3778,7 +3919,7 @@
   async function changeIdea(p) {
     const { name, said, fits } = p.idea;
     const open = fits.map((id) => state.items.find((i) => i.id === id)).filter(Boolean);
-    const id = await choiceDialog('Which one?', `The recipe says ${name}.`, open.map((i) => [i.id, i.name, i.tracked ? (i.qty > 0 ? `Have ${fmtQty(i.qty)}${i.unit ? ' ' + i.unit : ''}` : 'Out') : 'Not kept in inventory']));
+    const id = await choiceDialog('Which one?', `The recipe says ${name}.`, open.map((i) => [i.id, i.name, i.tracked ? (i.qty > 0 ? `Have ${stockText(i)}` : 'Out') : 'Not kept in inventory']));
     const it = id && state.items.find((i) => i.id === id);
     const at = mealDraft.parts.indexOf(p);
     if (!it || at < 0 || it === partItem(p)) return;
@@ -3789,7 +3930,8 @@
   }
 
   // The meals in a pasted reply: lines "MEAL: name", each followed by "item | amount | unit".
-  function readIdeas(text) {
+  // "numbered" is the ids of the items by their number in the question, when it had numbers.
+  function readIdeas(text, numbered) {
     const found = [];
     let meal = null;
     for (const raw of String(text).slice(0, 60000).split(/\r?\n/)) {
@@ -3803,8 +3945,17 @@
       }
       if (!meal || !line.includes('|')) continue;
       const cells = line.replace(/^[-*\u2022\s]*\|?/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
-      if (cells.every((c) => /^[-:\s]*$/.test(c)) || /^(item|ingredient)s?$/i.test(cells[0].replace(/[*_]/g, ''))) continue;
-      const part = ideaPart(cells[0], cells[1] || '', cells[2] || '');
+      let given = null;
+      const no = /^[*_`#\s]*(\d{1,4}|buy)[*_`.\s]*$/i.exec(cells[0]);
+      if (no && cells.length > 1) {
+        cells.shift();
+        const it = numbered && state.items.find((i) => i.id === numbered[Number(no[1]) - 1]);
+        // A number that has nothing in common with the name is a slip: the name counts.
+        if (it && wordsOf(cells[0]).some((w) => wordsOf(it.name).includes(w))) given = it;
+      }
+      if (cells.every((c) => /^[-:\s]*$/.test(c)) || /^(item|ingredient|number)s?$/i.test(cells[0].replace(/[*_]/g, ''))) continue;
+      if (/^0+(?:\.0+)?$/.test((cells[1] || '').replace(/[*_`]/g, ''))) continue; // listed, but not used
+      const part = ideaPart(cells[0], cells[1] || '', cells[2] || '', given);
       if (part && meal.parts.length < PARTS_MAX && !meal.parts.some((p) => sameText(p.name, part.name))) meal.parts.push(part);
     }
     // A meal named twice counts once, with the longer list.
@@ -3819,8 +3970,13 @@
 
   let ideas = []; // the meals read from the last reply, until the screen closes
 
-  function openIdeas(waiting) {
-    ideas = [];
+  let ideaText = '';
+  let ideaHere = false; // these came from the button in the app, not from a paste
+
+  function openIdeas(waiting, here) {
+    ideas = here ? here.found : [];
+    ideaText = here ? here.text : '';
+    ideaHere = !!here;
     appleWait = waiting === true;
     $('#ideas-text').value = '';
     $('#ideas-clip').hidden = !(navigator.clipboard && navigator.clipboard.readText);
@@ -3833,6 +3989,7 @@
   function findIdeas() {
     const text = $('#ideas-text').value;
     ideas = readIdeas(text);
+    ideaText = text;
     // The question is still there while the AI has not answered.
     const asked = !ideas.length && text.includes('MEAL: ' + IDEA_NAME) && text.trim().startsWith(ideaQuestion('').slice(0, 40));
     if (asked) $('#ideas-text').value = '';
@@ -3860,7 +4017,12 @@
     $('#ideas-wait').hidden = !appleWait;
     $('#ideas-how').hidden = appleWait;
     $('#ideas-find').hidden = ideas.length > 0;
-    $('#ideas-again').hidden = !ideas.length;
+    $('#ideas-title').textContent = ideaHere ? 'Meal ideas' : 'Paste a meal';
+    $('#ideas-again').hidden = !ideas.length || ideaHere;
+    const steps = ideas.length ? ideaSteps(ideaText) : '';
+    $('#ideas-more').hidden = !steps;
+    $('#ideas-steps').textContent = steps;
+    $('#ideas-kept').textContent = ideaHere ? 'Only the meal and its items are kept. Read or copy the cooking steps before you close this.' : 'Only the meal and its items are kept. The cooking steps stay in your AI app.';
     $('#ideas-list').hidden = !ideas.length;
     $('#ideas-list').replaceChildren(!ideas.length ? '' : card(ideas.map((m) => {
       const short = m.parts.filter((p) => !partItem(p) || shortBy(p) > 0);
@@ -3896,13 +4058,20 @@
     $('#meal-dialog').scrollTop = 0;
   }
 
+  // The amount of a part: pieces when the item comes in packs of them, otherwise what the item is counted in.
+  function amountInput(p, pack, label, off) {
+    const input = el('input', { class: 'amount', type: 'text', inputmode: 'decimal', autocomplete: 'off', maxlength: '8', value: !p.qty ? '' : pack ? String(piecesIn(p.qty, pack)) : fracQty(p.qty), disabled: off, 'aria-label': label });
+    input.oninput = () => { const n = typedAmount(input.value); p.qty = pack && n ? packQty(Math.max(1, Math.round(n)), pack) : n; };
+    return input;
+  }
+
   function drawMealParts() {
     const { parts } = mealDraft;
     $('#m-parts').hidden = !parts.length;
     $('#m-parts').replaceChildren(...parts.map((p) => {
       const it = partItem(p);
-      const qty = el('input', { type: 'number', min: '0', step: 'any', inputmode: 'decimal', value: p.qty ? fmtQty(p.qty) : '', disabled: p.some, 'aria-label': 'Amount: ' + p.name });
-      qty.oninput = () => { p.qty = num(qty.value); };
+      const pack = packOf(it);
+      const qty = amountInput(p, pack, 'Amount: ' + p.name, p.some);
       const some = el('input', { type: 'checkbox', checked: p.some, 'aria-label': 'Uses only some: ' + p.name });
       some.onchange = () => { p.some = some.checked; qty.disabled = p.some; };
       return el('li', { class: 'meal-part' },
@@ -3911,9 +4080,9 @@
           el('button', { class: 'btn small', type: 'button', text: 'Remove', 'aria-label': 'Remove from meal: ' + p.name, onclick: () => { mealDraft.parts = mealDraft.parts.filter((x) => x !== p); drawMealParts(); drawMealSuggest(); } })),
         el('div', { class: 'meal-part-row' },
           qty,
-          el('span', { class: 'meal-unit', text: it ? it.unit : '' }),
+          el('span', { class: 'meal-unit', text: pack ? 'pieces' : it ? it.unit : '' }),
           el('label', { class: 'meal-some' }, some, 'Uses only some')),
-        p.note ? el('p', { class: 'hint', text: p.note }) : null,
+        p.note || pack ? el('p', { class: 'hint', text: [p.note, pack ? `${pack} in a package.` : ''].filter(Boolean).join(' ') }) : null,
         p.idea && p.idea.fits.length > 1 ? el('p', { class: 'hint' }, `${p.idea.fits.length} of your items fit. `,
           el('button', { class: 'tag-btn', type: 'button', text: 'Change item', 'aria-label': 'Change item: ' + p.name, onclick: () => changeIdea(p) })) : null);
     }));
@@ -3991,7 +4160,7 @@
   function pickRow(it) {
     const there = inDraft(it);
     const on = !there && mealPick.ids.has(it.id);
-    const words = [it.qty > 0 ? `Have ${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''}${it.open > 0 ? ', ' + openText(it) : ''}` : 'Out'];
+    const words = [it.qty > 0 ? `Have ${stockText(it)}${it.open > 0 ? ', ' + openText(it) : ''}` : 'Out'];
     if (brandText(it)) words.unshift(brandText(it));
     return el('button', {
       class: 'row past-row' + (on ? ' is-added' : ''),
@@ -4084,13 +4253,13 @@
       const { p } = r;
       const it = partItem(p);
       const counted = !!it && it.tracked;
-      const unit = it && it.unit ? ' ' + it.unit : '';
+      const pack = packOf(it);
       const have = !it ? 'No longer in Kitchen, so it is skipped'
         : !counted ? 'Not kept in your inventory, so it is skipped'
-        : it.qty > 0 ? `You have ${fmtQty(it.qty)}${unit}` : 'You have none';
+        : it.qty > 0 ? `You have ${pack ? plural(piecesIn(it.qty, pack), 'piece') : stockText(it)}` : 'You have none';
       const tick = el('input', { type: 'checkbox', checked: r.on, disabled: !counted, 'aria-label': 'Used: ' + partName(p), onchange: () => { r.on = tick.checked; } });
       const qty = p.some ? el('span', { class: 'meal-unit', text: 'Some' })
-        : el('input', { type: 'number', min: '0', step: 'any', inputmode: 'decimal', value: fmtQty(p.qty), disabled: !counted, 'aria-label': 'Amount used: ' + partName(p), oninput: () => { p.qty = num(qty.value); } });
+        : amountInput(p, pack, 'Amount used: ' + partName(p), !counted);
       return el('li', { class: 'meal-part make-row' },
         el('label', { class: 'check' }, tick),
         el('div', { class: 'make-name' },
@@ -4102,8 +4271,6 @@
     $('#make-dialog').scrollTop = 0;
   }
 
-  const byWeight = (it) => /^(lbs?|pounds?|oz|ounces?|g|grams?|kg)\.?$/i.test(it.unit);
-
   function makeMeal(e) {
     e.preventDefault();
     const snap = snapshot();
@@ -4114,7 +4281,14 @@
       if (!it || !it.tracked || (!p.some && !(p.qty > 0))) continue;
       used += 1;
       const wasOnList = it.onList;
-      if (!p.some) setQty(it, Math.max(0, cents(it.qty - p.qty)));
+      if (!p.some) {
+        // Whole pieces, so that rounding does not add up over several meals.
+        const pack = packOf(it);
+        let left = Math.max(0, pack ? packQty(Math.max(0, piecesIn(it.qty, pack) - piecesIn(p.qty, pack)), pack) : cents(it.qty - p.qty));
+        if (left < 0.02 && !byWeight(it)) left = 0; // three thirds make a whole
+        keepLoose(it, left);
+        setQty(it, left);
+      }
       // Using part of a package means one is open now.
       if ((p.some || it.qty % 1) && !it.open && !byWeight(it)) it.open = fitOpen(1, it.qty);
       // Low items were just added by the usual rule. One that ran out goes on even with no number set.
@@ -4157,7 +4331,7 @@
         el('span', { class: 'row-name', text: it.name }),
         el('span', { class: 'row-sub' },
           tag(`${fmtDate(it.expiry)}, ${relDays(d)}`, d < 0 ? 'danger' : 'warn'),
-          el('span', { text: `${locName(it.location)}, ${fmtQty(it.qty)}${it.unit ? ' ' + it.unit : ''} left${it.open > 0 ? ', ' + openText(it) : ''}` }))),
+          el('span', { text: `${locName(it.location)}, ${stockText(it)} left${it.open > 0 ? ', ' + openText(it) : ''}` }))),
       el('button', { class: 'btn small', type: 'button', text: 'Used up', onclick: () => usedUp(it) }));
   }
 
@@ -4967,6 +5141,7 @@
     $('#f-onlist').checked = base.onList;
     $('#f-tracked').checked = base.tracked;
     $('#f-qty').value = fmtQty(base.qty);
+    drawPieces(base);
     $('#f-open').checked = base.open > 0;
     $('#f-unit').value = base.unit;
     $('#f-min').value = base.min ? fmtQty(base.min) : '';
@@ -5570,6 +5745,11 @@
   $('#ideas-open').addEventListener('click', () => openIdeas());
   $('#ideas-dialog').addEventListener('close', endAppleWait);
   $('#ideas-close').addEventListener('click', () => { endAppleWait(); $('#ideas-dialog').close(); });
+  for (const f of ['#f-name', '#f-qty', '#f-unit']) $(f).addEventListener('input', () => drawPieces({ name: $('#f-name').value, unit: $('#f-unit').value.trim(), qty: num($('#f-qty').value) }));
+  $('#here-open').addEventListener('click', openHere);
+  $('#here-go').addEventListener('click', startHere);
+  $('#here-close').addEventListener('click', () => { if (hereBusy) stopHere(); else $('#here-dialog').close(); });
+  $('#here-dialog').addEventListener('close', () => { if (hereBusy) stopHere(); });
   $('#apple-open').hidden = !hasShortcuts;
   $('#apple-link').href = APPLE_LINK;
   $('#apple-open').addEventListener('click', openApple);

@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.20.0">
+<link rel="stylesheet" href="app.css?v=2.21.0">
 </head>
 <body>
 
@@ -60,6 +60,7 @@
   <section id="view-meals" class="view" hidden>
     <button id="meal-add" class="btn primary meal-new" type="button">New meal</button>
     <div class="idea-buttons">
+      <button id="here-open" class="btn idea-wide" type="button" hidden>Get ideas here</button>
       <button id="ask-open" class="btn" type="button">Ask an AI</button>
       <button id="ideas-open" class="btn" type="button">Paste a meal</button>
       <button id="apple-open" class="btn idea-wide" type="button" hidden>Ask Apple AI</button>
@@ -244,6 +245,7 @@
           <input id="f-unit" type="text" maxlength="16" placeholder="box, can, lb" autocomplete="off" autocapitalize="none">
         </label>
       </div>
+      <p id="f-pieces" class="hint" hidden></p>
       <label class="switch-row"><span>One is open</span><input id="f-open" type="checkbox"></label>
       <label class="field">Keep on hand (goes on the list below this)
         <input id="f-min" type="number" min="0" step="any" inputmode="decimal" placeholder="Leave blank for never">
@@ -528,6 +530,24 @@
   </div>
 </dialog>
 
+<dialog id="here-dialog" aria-labelledby="here-title">
+  <div class="dialog-body">
+    <h2 id="here-title" tabindex="-1" autofocus>Get ideas here</h2>
+    <p id="here-error" class="error" role="alert" hidden></p>
+    <p class="hint">Cloudflare’s AI suggests 3 meals from what you have, through your own relay.</p>
+    <label class="field">Anything to add? (optional)
+      <input id="here-note" type="text" maxlength="200" autocomplete="off" autocapitalize="sentences" placeholder="Quick, no pork, for 4 people">
+    </label>
+    <p class="hint">Start sends item names, amounts and expiry dates. Check the answer yourself for allergies and food safety.</p>
+    <p id="here-busy" class="ask-done" role="status" hidden>Thinking of meals. This can take half a minute, so keep Kitchen open.</p>
+    <div class="dialog-actions">
+      <button id="here-close" class="btn" type="button">Close</button>
+      <span class="spacer"></span>
+      <button id="here-go" class="btn primary" type="button">Start</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="apple-dialog" aria-labelledby="apple-title">
   <div class="dialog-body">
     <h2 id="apple-title" tabindex="-1" autofocus>Ask Apple AI</h2>
@@ -573,7 +593,11 @@
     </div>
     <div id="ideas-list" hidden></div>
     <button id="ideas-again" class="btn" type="button" hidden>Paste a different answer</button>
-    <p class="hint">Only the meal and its items are kept. The cooking steps stay in your AI app.</p>
+    <details id="ideas-more" class="ask-more" hidden>
+      <summary>Cooking steps</summary>
+      <pre id="ideas-steps"></pre>
+    </details>
+    <p id="ideas-kept" class="hint"></p>
     <div class="dialog-actions">
       <button id="ideas-close" class="btn" type="button">Close</button>
       <span class="spacer"></span>
@@ -734,6 +758,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.20.0"></script>
+<script src="app.js?v=2.21.0"></script>
 </body>
 </html>
