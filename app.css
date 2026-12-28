@@ -843,6 +843,10 @@ dialog .keep-bar { margin-top: 0; }
 
 .meal-new { width: 100%; margin: 10px 0 12px; }
 .idea-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 14px; }
+.idea-wide { grid-column: 1 / -1; }
+.ask-done p { margin: 0; }
+.ask-done .btn { margin-top: 10px; }
+.ask-more .steps { margin-bottom: 14px; }
 .ideas-input { display: grid; gap: 10px; }
 .ideas-input .hint { margin: 0; }
 .ask-done { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-weight: 600; }

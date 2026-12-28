@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.19.1">
+<link rel="stylesheet" href="app.css?v=2.20.0">
 </head>
 <body>
 
@@ -62,6 +62,7 @@
     <div class="idea-buttons">
       <button id="ask-open" class="btn" type="button">Ask an AI</button>
       <button id="ideas-open" class="btn" type="button">Paste a meal</button>
+      <button id="apple-open" class="btn idea-wide" type="button" hidden>Ask Apple AI</button>
     </div>
     <div id="meals-body"></div>
   </section>
@@ -527,12 +528,46 @@
   </div>
 </dialog>
 
+<dialog id="apple-dialog" aria-labelledby="apple-title">
+  <div class="dialog-body">
+    <h2 id="apple-title" tabindex="-1" autofocus>Ask Apple AI</h2>
+    <p id="apple-error" class="error" role="alert" hidden></p>
+    <p class="hint">This copies a question with what you have and starts your Kitchen Ideas shortcut. When it has finished, come back here for the meals.</p>
+    <label class="field">Anything to add? (optional)
+      <input id="apple-note" type="text" maxlength="200" autocomplete="off" autocapitalize="sentences" placeholder="Quick, no pork, for 4 people">
+    </label>
+    <p class="hint">It includes item names, amounts and expiry dates. Check the answer yourself for allergies and food safety.</p>
+    <details id="apple-setup" class="ask-more">
+      <summary>Set up the shortcut on this phone</summary>
+      <p class="hint">Needed once on each phone. The phone has to support Apple Intelligence.</p>
+      <ol class="steps">
+        <li>Open the Shortcuts app and tap +.</li>
+        <li>Add Get Clipboard.</li>
+        <li>Add Use Model, and choose the Cloud model.</li>
+        <li>Tap its request box and choose Clipboard above the keyboard, so it shows as a tag.</li>
+        <li>Add Copy to Clipboard. It should say Response.</li>
+        <li>Name the shortcut exactly Kitchen Ideas.</li>
+      </ol>
+    </details>
+    <div class="dialog-actions">
+      <button id="apple-close" class="btn" type="button">Close</button>
+      <span class="spacer"></span>
+      <button id="apple-go" class="btn primary" type="button">Start</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="ideas-dialog" aria-labelledby="ideas-title">
   <div class="dialog-body">
     <h2 id="ideas-title" tabindex="-1" autofocus>Paste a meal</h2>
     <p id="ideas-error" class="error" role="alert" hidden></p>
     <div id="ideas-input" class="ideas-input">
-      <p class="hint">Copy the AI’s whole answer, then paste it here.</p>
+      <p id="ideas-how" class="hint">Copy the AI’s whole answer, then paste it here.</p>
+      <div id="ideas-wait" class="ask-done" hidden>
+        <p>Kitchen Ideas is getting an answer in Shortcuts. When it has finished, come back here and tap Paste what I copied.</p>
+        <button id="apple-again" class="btn small" type="button">Start Kitchen Ideas again</button>
+        <a id="apple-link" hidden>Kitchen Ideas</a>
+      </div>
       <button id="ideas-clip" class="btn" type="button">Paste what I copied</button>
       <textarea id="ideas-text" rows="8" aria-label="The answer from the AI" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
     </div>
@@ -699,6 +734,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.19.1"></script>
+<script src="app.js?v=2.20.0"></script>
 </body>
 </html>

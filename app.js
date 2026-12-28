@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.19.1'; // sw.js holds the same number
+  const APP_VERSION = '2.20.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -3633,6 +3633,74 @@
     }
   }
 
+  // ----- Apple's AI, by way of a shortcut -----
+  //
+  // A web page cannot use Apple's AI, but it can start a shortcut that does. The question
+  // goes there, and the answer comes back, on the clipboard.
+
+  const APPLE_KEY = 'kitchen.apple.v1'; // when the shortcut was last started, on this device only
+  const APPLE_WAIT = 15 * 60 * 1000;
+  const APPLE_LINK = 'shortcuts://run-shortcut?name=Kitchen%20Ideas';
+  const hasShortcuts = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let appleWait = false; // the ideas screen is waiting for the shortcut
+
+  function appleStarted() {
+    try { return Number(JSON.parse(localStorage.getItem(APPLE_KEY) || '{}').at) || 0; } catch (err) { return 0; }
+  }
+  function noteApple(at, waiting) {
+    try { localStorage.setItem(APPLE_KEY, JSON.stringify({ at, waiting })); } catch (err) { /* only a convenience */ }
+  }
+
+  function endAppleWait() {
+    if (!appleWait) return;
+    appleWait = false;
+    noteApple(appleStarted(), false);
+  }
+
+  function openApple() {
+    showError('#apple-error', '');
+    $('#apple-setup').open = !appleStarted();
+    $('#apple-dialog').showModal();
+    $('#apple-dialog').scrollTop = 0;
+  }
+
+  async function startApple() {
+    try {
+      await navigator.clipboard.writeText(ideaQuestion(str($('#apple-note').value, 200)));
+    } catch (err) {
+      showError('#apple-error', 'The question could not be copied. Close this and use Ask an AI instead.');
+      return;
+    }
+    noteApple(Date.now(), true);
+    $('#apple-dialog').close();
+    openIdeas(true);
+    $('#apple-link').click();
+  }
+
+  // The question is copied again: by now the clipboard may hold the last answer.
+  async function againApple() {
+    try {
+      await navigator.clipboard.writeText(ideaQuestion(str($('#apple-note').value, 200)));
+    } catch (err) {
+      showError('#ideas-error', 'The question could not be copied. Close this and tap Ask Apple AI.');
+      return;
+    }
+    showError('#ideas-error', '');
+    $('#ideas-text').value = '';
+    noteApple(Date.now(), true);
+    $('#apple-link').click();
+  }
+
+  // The phone may have closed the app while the shortcut ran: back to where it was.
+  function resumeApple() {
+    let kept = null;
+    try { kept = JSON.parse(localStorage.getItem(APPLE_KEY) || 'null'); } catch (err) { /* nothing to resume */ }
+    if (!hasShortcuts || !kept || !kept.waiting || !(Date.now() - kept.at < APPLE_WAIT) || document.querySelector('dialog[open]')) return;
+    tab = 'meals';
+    render();
+    openIdeas(true);
+  }
+
   // ----- Reading the reply -----
 
   // "1/2", "1 1/2", "\u00bd", "2-3" (the larger) or 0.5; null for "some" and "to taste".
@@ -3751,8 +3819,9 @@
 
   let ideas = []; // the meals read from the last reply, until the screen closes
 
-  function openIdeas() {
+  function openIdeas(waiting) {
     ideas = [];
+    appleWait = waiting === true;
     $('#ideas-text').value = '';
     $('#ideas-clip').hidden = !(navigator.clipboard && navigator.clipboard.readText);
     showError('#ideas-error', '');
@@ -3762,9 +3831,14 @@
   }
 
   function findIdeas() {
-    ideas = readIdeas($('#ideas-text').value);
-    showError('#ideas-error', ideas.length ? '' : !$('#ideas-text').value.trim() ? 'Paste the answer first.'
+    const text = $('#ideas-text').value;
+    ideas = readIdeas(text);
+    // The question is still there while the AI has not answered.
+    const asked = !ideas.length && text.includes('MEAL: ' + IDEA_NAME) && text.trim().startsWith(ideaQuestion('').slice(0, 40));
+    if (asked) $('#ideas-text').value = '';
+    showError('#ideas-error', ideas.length ? '' : asked ? (appleWait ? 'That is still the question, so there is no answer yet. Wait for Kitchen Ideas to finish, then tap Paste what I copied again.' : 'That is the question, not the answer. Copy the AI\u2019s answer, then paste it here.') : !$('#ideas-text').value.trim() ? 'Paste the answer first.'
       : 'No meals could be read. Copy the whole answer, down to the lines that start with MEAL. If there are none, ask the AI to "list the meals again in the layout I asked for".');
+    if (ideas.length) endAppleWait();
     drawIdeas();
     if (ideas.length) $('#ideas-title').scrollIntoView({ block: 'start' });
   }
@@ -3783,6 +3857,8 @@
 
   function drawIdeas() {
     $('#ideas-input').hidden = ideas.length > 0;
+    $('#ideas-wait').hidden = !appleWait;
+    $('#ideas-how').hidden = appleWait;
     $('#ideas-find').hidden = ideas.length > 0;
     $('#ideas-again').hidden = !ideas.length;
     $('#ideas-list').hidden = !ideas.length;
@@ -5491,8 +5567,15 @@
   $('#ask-share').addEventListener('click', shareAsk);
   $('#ask-copy').addEventListener('click', copyAsk);
   $('#ask-close').addEventListener('click', () => $('#ask-dialog').close());
-  $('#ideas-open').addEventListener('click', openIdeas);
-  $('#ideas-close').addEventListener('click', () => $('#ideas-dialog').close());
+  $('#ideas-open').addEventListener('click', () => openIdeas());
+  $('#ideas-dialog').addEventListener('close', endAppleWait);
+  $('#ideas-close').addEventListener('click', () => { endAppleWait(); $('#ideas-dialog').close(); });
+  $('#apple-open').hidden = !hasShortcuts;
+  $('#apple-link').href = APPLE_LINK;
+  $('#apple-open').addEventListener('click', openApple);
+  $('#apple-close').addEventListener('click', () => $('#apple-dialog').close());
+  $('#apple-go').addEventListener('click', startApple);
+  $('#apple-again').addEventListener('click', againApple);
   $('#ideas-find').addEventListener('click', findIdeas);
   $('#ideas-clip').addEventListener('click', clipIdeas);
   $('#ideas-again').addEventListener('click', () => { ideas = []; $('#ideas-text').value = ''; drawIdeas(); });
@@ -5834,6 +5917,7 @@
   fillBrands();
   if (sync.on) syncNow();
   takeInviteLink();
+  resumeApple();
   keepCopy();
   if (loadProblem) toast('Saved data could not be read, so the app started empty. Restore a backup under Setup.');
 })();
