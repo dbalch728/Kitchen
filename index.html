@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.21.0">
+<link rel="stylesheet" href="app.css?v=2.22.0">
 </head>
 <body>
 
@@ -132,6 +132,14 @@
         <input id="expiring-days" type="number" min="1" max="60" step="1" inputmode="numeric" aria-label="Days">
         days
       </label>
+    </div>
+
+    <div id="apple-choice" hidden>
+      <h2 class="group">Meal ideas</h2>
+      <div class="card pad stack">
+        <label class="switch-row"><span>Show Ask Apple AI</span><input id="apple-show" type="checkbox"></label>
+        <p class="hint">Adds the button to Meals on this device only. It needs Apple Intelligence and the Kitchen Ideas shortcut. Get ideas here and Ask an AI work without them.</p>
+      </div>
     </div>
 
     <h2 class="group">Import a list</h2>
@@ -758,6 +766,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.21.0"></script>
+<script src="app.js?v=2.22.0"></script>
 </body>
 </html>

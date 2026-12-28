@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.21.0'; // sw.js holds the same number
+  const APP_VERSION = '2.22.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -3715,6 +3715,20 @@
   const hasShortcuts = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   let appleWait = false; // the ideas screen is waiting for the shortcut
 
+  const APPLE_SHOW_KEY = 'kitchen.appleshow.v1'; // whether its button is shown, on this device only
+  function appleShown() {
+    try { return hasShortcuts && localStorage.getItem(APPLE_SHOW_KEY) === '1'; } catch (err) { return false; }
+  }
+  function drawAppleChoice() {
+    $('#apple-choice').hidden = !hasShortcuts;
+    $('#apple-show').checked = appleShown();
+    $('#apple-open').hidden = !appleShown();
+  }
+  function chooseApple(on) {
+    try { localStorage.setItem(APPLE_SHOW_KEY, on ? '1' : '0'); } catch (err) { /* the switch goes back below */ }
+    drawAppleChoice();
+  }
+
   function appleStarted() {
     try { return Number(JSON.parse(localStorage.getItem(APPLE_KEY) || '{}').at) || 0; } catch (err) { return 0; }
   }
@@ -5750,7 +5764,8 @@
   $('#here-go').addEventListener('click', startHere);
   $('#here-close').addEventListener('click', () => { if (hereBusy) stopHere(); else $('#here-dialog').close(); });
   $('#here-dialog').addEventListener('close', () => { if (hereBusy) stopHere(); });
-  $('#apple-open').hidden = !hasShortcuts;
+  drawAppleChoice();
+  $('#apple-show').addEventListener('change', (e) => chooseApple(e.target.checked));
   $('#apple-link').href = APPLE_LINK;
   $('#apple-open').addEventListener('click', openApple);
   $('#apple-close').addEventListener('click', () => $('#apple-dialog').close());
