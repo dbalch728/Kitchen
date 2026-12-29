@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.29.0'; // sw.js holds the same number
+  const APP_VERSION = '2.30.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -6219,6 +6219,13 @@
 
   $$('#stock-filter button').forEach((b) => b.addEventListener('click', () => { stockFilter = b.dataset.loc; renderStock(); }));
   $('#stock-search').addEventListener('input', (e) => { stockSearch = e.target.value; renderStock(); });
+  // The x in a search box. The box keeps the cursor, ready for the next word.
+  $$('.search .icon-btn').forEach((b) => b.addEventListener('click', () => {
+    const box = b.previousElementSibling;
+    box.value = '';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    box.focus();
+  }));
   $('#stock-add').addEventListener('click', () => openItem(null, { qty: 1, location: stockFilter === 'all' ? '' : stockFilter }));
 
   $('#item-form').addEventListener('submit', saveItem);

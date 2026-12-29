@@ -449,7 +449,14 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .segmented button[aria-pressed="true"] { background: var(--surface); color: var(--text); }
 
 .toolbar { display: flex; gap: 8px; margin: 10px 0 4px; }
-.toolbar input { flex: 1; }
+.toolbar input, .toolbar .search { flex: 1; min-width: 0; }
+
+/* A search box with an x that empties it. The x only shows when there is something to clear. */
+.search { position: relative; }
+.search input { padding-right: 44px; }
+.search input::-webkit-search-cancel-button { display: none; }
+.search .icon-btn { position: absolute; top: 0; right: 0; width: 44px; height: 44px; }
+.search input:placeholder-shown + .icon-btn { display: none; }
 
 /* ---------- Setup ---------- */
 

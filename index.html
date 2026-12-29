@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.29.0">
+<link rel="stylesheet" href="app.css?v=2.30.0">
 </head>
 <body>
 
@@ -49,7 +49,10 @@
       <button type="button" data-loc="freezer" aria-pressed="false">Freezer</button>
     </div>
     <div class="toolbar">
-      <input id="stock-search" type="search" placeholder="Search inventory" aria-label="Search inventory" autocomplete="off">
+      <div class="search">
+        <input id="stock-search" type="search" placeholder="Search inventory" aria-label="Search inventory" autocomplete="off">
+        <button class="icon-btn" type="button" aria-label="Clear search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
       <button id="scan-stock" class="btn icon-only" type="button" aria-label="Scan a barcode"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12M7.5 6v12M11 6v8M14 6v8M17.5 6v12M20 6v12"/></svg></button>
       <button id="stock-add" class="btn primary" type="button">New item</button>
     </div>
@@ -498,7 +501,10 @@
   <div class="dialog-body">
     <div class="past-top">
       <h2 id="mpick-title" tabindex="-1" autofocus>From inventory</h2>
-      <input id="mpick-search" type="search" placeholder="Search inventory" aria-label="Search inventory" autocomplete="off">
+      <div class="search">
+        <input id="mpick-search" type="search" placeholder="Search inventory" aria-label="Search inventory" autocomplete="off">
+        <button class="icon-btn" type="button" aria-label="Clear search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
       <div id="mpick-filter" class="segmented" role="group" aria-label="Storage location">
         <button type="button" data-loc="all" aria-pressed="true">All</button>
         <button type="button" data-loc="pantry" aria-pressed="false">Pantry</button>
@@ -659,7 +665,10 @@
         <h2 id="past-title" tabindex="-1" autofocus>Past items</h2>
         <button id="past-close" class="btn" type="button">Done</button>
       </div>
-      <input id="past-search" type="search" placeholder="Search past items" aria-label="Search past items" autocomplete="off">
+      <div class="search">
+        <input id="past-search" type="search" placeholder="Search past items" aria-label="Search past items" autocomplete="off">
+        <button class="icon-btn" type="button" aria-label="Clear search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
     </div>
     <div id="past-sort" class="segmented" role="group" aria-label="Order of the list">
       <button type="button" data-sort="out" aria-pressed="true">Out first</button>
@@ -804,6 +813,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.29.0"></script>
+<script src="app.js?v=2.30.0"></script>
 </body>
 </html>
