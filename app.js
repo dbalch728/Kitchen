@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.24.0'; // sw.js holds the same number
+  const APP_VERSION = '2.25.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file

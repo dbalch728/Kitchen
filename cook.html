@@ -76,11 +76,41 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
     }
   }
 
+  const isPart = (s) => /:$/.test(s) && s.length < 60; // a heading, such as "For the sauce:"
+
+  // The same recipe in the standard form that Safari on HomeView makes its own cooking view from.
+  function describe(r) {
+    const old = $('#described');
+    if (old) old.remove();
+    if (!r) return;
+    const steps = [];
+    let part = '';
+    for (const s of r.steps) {
+      if (isPart(s)) { part = s + ' '; continue; }
+      steps.push({ '@type': 'HowToStep', text: part + s });
+      part = '';
+    }
+    const data = make('script');
+    data.type = 'application/ld+json';
+    data.id = 'described';
+    data.textContent = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'Recipe',
+      name: r.name,
+      image: [new URL('recipe.jpg', location.href).href],
+      author: { '@type': 'Organization', name: 'Kitchen' },
+      recipeIngredient: r.items.map(([amount, name]) => (amount === 'some' ? name + ', as needed' : `${amount} ${name}`.trim())),
+      recipeInstructions: steps,
+    });
+    document.head.append(data);
+  }
+
   function show() {
     const r = read();
     $('#problem').hidden = !!r;
     $('#recipe').hidden = !r;
     $('#name').textContent = document.title = r ? r.name : 'Recipe';
+    describe(r);
     if (!r) return;
     $('#have').hidden = !r.items.length;
     $('#items').replaceChildren(...r.items.map(([amount, name]) => {
@@ -91,7 +121,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
     }));
     let n = 0;
     $('#steps').replaceChildren(...r.steps.map((s) => {
-      if (/:$/.test(s) && s.length < 60) return make('li', s, 'part'); // a heading, such as "For the sauce:"
+      if (isPart(s)) return make('li', s, 'part');
       const li = make('li');
       const b = make('button');
       b.type = 'button';
