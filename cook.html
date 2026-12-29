@@ -64,13 +64,15 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   const make = (tag, text, cls) => { const n = document.createElement(tag); if (text) n.textContent = text; if (cls) n.className = cls; return n; };
   const text = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
+  const PICS = ['sandwich', 'pancakes', 'dessert', 'casserole', 'soup', 'salad', 'pizza', 'taco', 'burger', 'pasta', 'skillet', 'bowl', 'eggs', 'fish', 'chicken', 'meat'];
+
   function read() {
     try {
       const raw = atob(decodeURIComponent(location.hash.slice(1)).replace(/-/g, '+').replace(/_/g, '/'));
       const r = JSON.parse(new TextDecoder().decode(Uint8Array.from(raw, (c) => c.charCodeAt(0))));
       const steps = r.s.map((x) => text(x, 5000)).filter(Boolean).slice(0, 300);
       const items = r.i.filter(Array.isArray).map((x) => [text(x[0], 40), text(x[1], 200)]).filter((x) => x[1]).slice(0, 100);
-      return steps.length ? { name: text(r.n, 60) || 'Recipe', items, steps } : null;
+      return steps.length ? { name: text(r.n, 60) || 'Recipe', items, steps, pic: PICS.includes(r.p) ? `pic-${r.p}.jpg` : 'recipe.jpg' } : null;
     } catch (err) {
       return null;
     }
@@ -97,7 +99,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
       '@context': 'https://schema.org',
       '@type': 'Recipe',
       name: r.name,
-      image: [new URL('recipe.jpg', location.href).href],
+      image: [new URL(r.pic, location.href).href],
       author: { '@type': 'Organization', name: 'Kitchen' },
       recipeIngredient: r.items.map(([amount, name]) => (amount === 'some' ? name + ', as needed' : `${amount} ${name}`.trim())),
       recipeInstructions: steps,

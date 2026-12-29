@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.26.0">
+<link rel="stylesheet" href="app.css?v=2.27.0">
 </head>
 <body>
 
@@ -297,6 +297,12 @@
     <label class="field">Directions, one step per line
       <textarea id="m-steps" rows="7" autocapitalize="sentences" placeholder="Brown the turkey, about 7 minutes."></textarea>
     </label>
+    <div class="pic-pick">
+      <img id="m-pic-show" alt="" width="72" height="72">
+      <label class="field">Picture on HomeView
+        <select id="m-pic"></select>
+      </label>
+    </div>
     <button id="m-link" class="btn meal-new" type="button">Copy recipe link</button>
     <p id="m-link-note" class="hint" role="status" hidden></p>
     <p class="hint">Once a meal has directions, Cook opens it as a large page in Safari. Hold your iPhone near HomeView to send it there.</p>
@@ -772,6 +778,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.26.0"></script>
+<script src="app.js?v=2.27.0"></script>
 </body>
 </html>

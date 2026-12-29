@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.26.0'; // sw.js holds the same number
+  const APP_VERSION = '2.27.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -354,7 +354,7 @@
       const name = m && str(m.name, 60);
       if (!name || typeof m.id !== 'string' || !m.id || mealIds.has(m.id)) continue;
       mealIds.add(m.id);
-      s.meals.push({ id: m.id, name, parts: (Array.isArray(m.parts) ? m.parts : []).filter((p) => p && str(p.name, NAME_MAX)).slice(0, PARTS_MAX).map(cleanPart), steps: cleanSteps(m.steps).slice(0, STEPS_MAX) });
+      s.meals.push({ id: m.id, name, parts: (Array.isArray(m.parts) ? m.parts : []).filter((p) => p && str(p.name, NAME_MAX)).slice(0, PARTS_MAX).map(cleanPart), steps: cleanSteps(m.steps).slice(0, STEPS_MAX), pic: isPic(m.pic) ? m.pic : '' });
     }
     return s;
   }
@@ -363,6 +363,29 @@
   const MEAL_MAX = 19000; // characters in a whole meal: the relay refuses records over 20,000
   // Directions: one step per line, without empty lines.
   const cleanSteps = (v) => (typeof v === 'string' ? v.split(/\r\n|[\r\n\u2028\u2029]/).map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n') : '');
+  // Pictures for the recipe page: name, label, and the words in a meal's name that call for it.
+  // The first that fits is used, so kinds of dishes come before what is in them.
+  const PICS = [
+    ['sandwich', 'Sandwich', /\b(sandwich(es)?|grilled cheese|panini|subs?|hoagies?|blts?|paninis|sliders?|(hot|chili|corn) ?dogs?|wraps?|melts?|bagels?)\b/],
+    ['pancakes', 'Pancakes', /\b(pancakes?|waffles?|french toast|crepes?)\b/],
+    ['dessert', 'Dessert', /\b(cakes?|cupcakes?|cookies?|brownies?|(apple|pumpkin|cherry|pecan|key lime|cream|blueberry|peach) pies?|cobbler|pudding|ice cream|cheesecakes?|treats|dessert|fudge|muffins?|banana bread)\b/],
+    ['casserole', 'Casserole', /\b(casseroles?|pot pies?|shepherd'?s pie|bakes?|hot ?dish|enchiladas?|stuffed|au gratin|hamburger helper)\b/],
+    ['soup', 'Soup', /\b(soups?|stews?|chowders?|gumbo|bisque|broth|ramen|pho|chili(?! (lime|powder|garlic|pepper|sauce)))\b/],
+    ['salad', 'Salad', /\b(salads?|slaw)\b/],
+    ['pizza', 'Pizza', /\b(pizzas?|flatbreads?|calzones?)\b/],
+    ['taco', 'Tacos', /\b(tacos?|burritos?|quesadillas?|fajitas?|nachos?|tostadas?|taquitos?|tortillas?)\b/],
+    ['burger', 'Burger', /\b((cheese|ham)?burgers?|sloppy joes?)\b/],
+    ['pasta', 'Pasta', /\b(pastas?|spaghetti|lasagn[ae]|penne|ziti|macaroni|mac and cheese|mac & cheese|noodles?|alfredo|ravioli|linguin[ei]|fettuccin[ei]|rigatoni|rotini|tortellini|orzo|gnocchi|stroganoff|carbonara|bolognese)\b/],
+    ['skillet', 'Skillet', /\b(skillet|stir[ -]?fry|stir[ -]?fried|saut[e\u00e9]e?d?|hash|scramble|one[ -]?pan)\b/],
+    ['bowl', 'Rice bowl', /\b(rice|bowls?|risotto|jambalaya|paella|curry|teriyaki|sushi|poke)\b/],
+    ['eggs', 'Eggs', /\b(eggs?|omelet(te)?s?|frittatas?|quiches?|breakfast)\b/],
+    ['fish', 'Fish', /\b(fish|salmon|tuna|tilapia|cod|shrimp|crab|scallops?|catfish|trout|halibut|seafood|lobster)\b/],
+    ['chicken', 'Chicken', /\b(chicken|turkey|wings|drumsticks?|duck)\b/],
+    ['meat', 'Meat', /\b(steaks?|beef|pork|ribs?|roast|brisket|meatloaf|meatballs?|ham|lamb|chops?|sausages?|bratwursts?|brats|kielbasa|bbq|barbecue)\b/],
+    ['pot', 'Cooking pot', /^$/],
+  ];
+  const isPic = (v) => PICS.some(([k]) => k === v);
+  const autoPic = (name) => { const n = name.toLowerCase().replace(/[\u2018\u2019]/g, "'"); return (PICS.find(([, , re]) => re.test(n)) || PICS[PICS.length - 1])[0]; };
   const SAY_MAX = 60; // characters in a recipe amount, such as "2 tablespoons"
   // "say" is only there when it has something, so parts without one are recorded as they always were.
   function cleanPart(p) {
@@ -426,7 +449,7 @@
       m['l:' + it.id] = pick(it, ITEM_LIST);
       m['k:' + it.id] = pick(it, ITEM_STOCK);
     }
-    for (const x of s.meals) m['r:' + x.id] = Object.assign({ name: x.name, parts: x.parts }, x.steps ? { steps: x.steps } : null);
+    for (const x of s.meals) m['r:' + x.id] = Object.assign({ name: x.name, parts: x.parts }, x.steps ? { steps: x.steps } : null, x.pic ? { pic: x.pic } : null);
     return m;
   }
 
@@ -522,6 +545,7 @@
             if (!m) continue;
             const t = plainObj(sync.truth['r:' + m.id]);
             if (!has(m, 'steps')) m.steps = t.steps;
+            if (!has(m, 'pic')) m.pic = t.pic;
             // Recipe amounts came with 2.26. The same parts without them were left behind by an older version.
             const bare = (list) => JSON.stringify(list, (k, v) => (k === 'say' ? undefined : v));
             if (Array.isArray(m.parts) && Array.isArray(t.parts) && bare(m.parts) === bare(t.parts)) m.parts = t.parts;
@@ -3688,8 +3712,8 @@
   const STEP_MARK = /^(?:step\s*\d{1,2}\s*(?:[:.)\u2013-]\s*|$)|\(?\d{1,2}[.)](?:\s+|$)|[-*\u2022]\s+)/i;
   const stepText = (line) => line.replace(STEP_MARK, '').trim();
 
-  function cookLink(name, parts, steps) {
-    const recipe = { n: name, i: parts.map(cookLine), s: cleanSteps(steps).split('\n').map(stepText).filter(Boolean) };
+  function cookLink(name, parts, steps, pic) {
+    const recipe = { n: name, p: pic || autoPic(name), i: parts.map(cookLine), s: cleanSteps(steps).split('\n').map(stepText).filter(Boolean) };
     const bytes = new TextEncoder().encode(JSON.stringify(recipe));
     let raw = '';
     for (const b of bytes) raw += String.fromCharCode(b);
@@ -3698,7 +3722,7 @@
 
   // The app behind its own icon is not Safari, and only Safari can hand a page over.
   function openCook(m) {
-    const link = cookLink(m.name, m.parts, m.steps);
+    const link = cookLink(m.name, m.parts, m.steps, m.pic);
     if (navigator.standalone !== true) {
       follow(el('a', { href: link, target: '_blank', rel: 'noopener', hidden: true }));
       return;
@@ -3728,7 +3752,7 @@
     if (!steps) { said.textContent = 'Write the directions first.'; return; }
     if (steps.length > STEPS_MAX) { said.textContent = tooLong(steps); return; }
     try {
-      await navigator.clipboard.writeText(cookLink(str($('#m-name').value, 60) || 'Recipe', mealDraft.parts, steps));
+      await navigator.clipboard.writeText(cookLink(str($('#m-name').value, 60) || 'Recipe', mealDraft.parts, steps, $('#m-pic').value));
       said.textContent = 'Copied. Paste it in Safari\u2019s address bar.';
     } catch (err) {
       said.textContent = 'Copying did not work. Try again.';
@@ -4265,6 +4289,9 @@
     $('#m-name').value = m ? m.name : idea ? idea.name : '';
     $('#m-steps').value = m ? m.steps : idea ? idea.steps || '' : '';
     $('#m-link-note').hidden = true;
+    $('#m-pic').replaceChildren(el('option', { value: '' }), ...PICS.map(([k, label]) => el('option', { value: k, text: label })));
+    $('#m-pic').value = m ? m.pic : '';
+    drawPic();
     $('#m-add').value = '';
     $('#m-delete').hidden = !m;
     showError('#m-error', '');
@@ -4273,6 +4300,15 @@
     $('#meal-dialog').showModal();
     $('#meal-dialog').scrollTop = 0;
   }
+
+  // The picture the recipe page will use, and what "Automatic" comes to for the name as typed.
+  function drawPic() {
+    const auto = autoPic($('#m-name').value);
+    $('#m-pic').options[0].textContent = `Automatic: ${PICS.find(([k]) => k === auto)[1]}`;
+    const src = picFile($('#m-pic').value || auto);
+    if ($('#m-pic-show').getAttribute('src') !== src) $('#m-pic-show').setAttribute('src', src);
+  }
+  const picFile = (k) => (k === 'pot' ? 'recipe.jpg' : `pic-${k}.jpg`);
 
   // The amount of a part: pieces when the item comes in packs of them, otherwise what the item is counted in.
   function amountInput(p, pack, label, off) {
@@ -4452,6 +4488,7 @@
       m.name = name;
       m.parts = parts.map(cleanPart);
       m.steps = steps;
+      m.pic = $('#m-pic').value;
     });
     $('#meal-dialog').close();
     fresh.forEach((x) => queueLookup(x, true));
@@ -5958,6 +5995,8 @@
   $('#m-cancel').addEventListener('click', () => $('#meal-dialog').close());
   $('#m-delete').addEventListener('click', deleteMeal);
   $('#m-link').addEventListener('click', copyCook);
+  $('#m-pic').addEventListener('change', drawPic);
+  $('#m-name').addEventListener('input', drawPic);
   $('#m-add').addEventListener('input', drawMealSuggest);
   $('#m-add').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addPart($('#m-add').value); } });
   $('#product-close').addEventListener('click', () => $('#product-dialog').close());
