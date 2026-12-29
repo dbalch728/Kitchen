@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' https: http:; base-uri 'none'; form-action 'none'">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
 <title>Recipe</title>
@@ -19,6 +19,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 21px/1.4 -app
 main { max-width: 1200px; margin: 0 auto; }
 h1 { margin: 0 0 14px; font-size: 1.5em; line-height: 1.2; }
 h2 { margin: 0 0 8px; font-size: 0.85em; color: var(--muted); }
+#photo { display: block; width: 100%; height: min(38vh, 340px); object-fit: cover; margin: 0 0 18px; border-radius: 12px; }
 .cols { display: grid; gap: 22px; }
 .cols > * { min-width: 0; }
 ul, ol { margin: 0; padding: 0; list-style: none; }
@@ -49,6 +50,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   <p id="problem" class="note" hidden>There is no recipe in this link. In Kitchen, open Meals and tap Cook next to a meal that has directions.</p>
   <div id="recipe" hidden>
     <p class="note phone">To cook from HomeView, hold this phone near it.</p>
+    <img id="photo" alt="" hidden>
     <div class="cols">
       <section id="have"><h2>Ingredients</h2><ul id="items"></ul></section>
       <section><h2>Directions. Tap a step when it is done.</h2><ol id="steps"></ol></section>
@@ -114,6 +116,11 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
     $('#name').textContent = document.title = r ? r.name : 'Recipe';
     describe(r);
     if (!r) return;
+    // A picture of one's own is shown here too. The drawings are only for HomeView.
+    const photo = $('#photo');
+    photo.hidden = !/^http/.test(r.pic);
+    photo.onerror = () => { photo.hidden = true; };
+    if (!photo.hidden) photo.src = r.pic;
     $('#have').hidden = !r.items.length;
     $('#items').replaceChildren(...r.items.map(([amount, name]) => {
       const li = make('li');
