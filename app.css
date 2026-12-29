@@ -855,6 +855,9 @@ dialog .keep-bar { margin-top: 0; }
 .meal-part > .hint { margin: 6px 0 0; }
 .meal-row > .btn { flex: none; }
 .meal-btns { flex: none; display: grid; gap: 8px; }
+.part-recipe { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 15px; color: var(--muted); }
+.part-recipe input { flex: 1; min-width: 0; color: var(--text); }
+@media (max-width: 340px) { .dialog-actions .btn { padding: 0 10px; } }
 #m-steps { font-size: 16px; font-weight: 400; color: var(--text); }
 .meal-parts { margin: 0; padding: 0; list-style: none; }
 .meal-part { padding: 10px 0; border-top: 1px solid var(--border); }

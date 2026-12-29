@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.25.0'; // sw.js holds the same number
+  const APP_VERSION = '2.26.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -363,7 +363,12 @@
   const MEAL_MAX = 19000; // characters in a whole meal: the relay refuses records over 20,000
   // Directions: one step per line, without empty lines.
   const cleanSteps = (v) => (typeof v === 'string' ? v.split(/\r\n|[\r\n\u2028\u2029]/).map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n') : '');
-  const cleanPart = (p) => ({ item: str(p.item, 60), name: str(p.name, NAME_MAX), qty: num(p.qty) || 1, some: !!p.some });
+  const SAY_MAX = 60; // characters in a recipe amount, such as "2 tablespoons"
+  // "say" is only there when it has something, so parts without one are recorded as they always were.
+  function cleanPart(p) {
+    const say = str(p.say, SAY_MAX);
+    return Object.assign({ item: str(p.item, 60), name: str(p.name, NAME_MAX), qty: num(p.qty) || 1, some: !!p.some }, say ? { say } : null);
+  }
 
   // Whether one of the packages in stock is open: 1 or 0, and 0 when there are none.
   const fitOpen = (open, qty) => (qty > 0 ? clampInt(open, 0, 1, 0) : 0);
@@ -513,7 +518,14 @@
         }
         // So are directions, which versions before 2.24 did not know about.
         if (sync.on) {
-          for (const m of parsed.meals) if (m && !has(m, 'steps')) m.steps = plainObj(sync.truth['r:' + m.id]).steps;
+          for (const m of parsed.meals) {
+            if (!m) continue;
+            const t = plainObj(sync.truth['r:' + m.id]);
+            if (!has(m, 'steps')) m.steps = t.steps;
+            // Recipe amounts came with 2.26. The same parts without them were left behind by an older version.
+            const bare = (list) => JSON.stringify(list, (k, v) => (k === 'say' ? undefined : v));
+            if (Array.isArray(m.parts) && Array.isArray(t.parts) && bare(m.parts) === bare(t.parts)) m.parts = t.parts;
+          }
         }
         const s = normalize(parsed);
         if (sync.on) view = textMap(toMap(s));
@@ -3652,12 +3664,32 @@
   // "Kroger\u00ae Flour Tortillas, Soft Taco Size, 10 Count" without the marks and the package size.
   const cookName = (p) => partName(p).replace(/[\u00ae\u2122\u00a9]/g, '').replace(/,?\s*\b\d+[ -]?(?:count|ct|pack|pk)\b\.?/gi, '').replace(/\s+/g, ' ').trim() || partName(p);
 
+  // An ingredient for the page: [amount, name]. A recipe amount that names the thing itself is
+  // used as it is ("4 tortillas"); one with a comma or brackets goes around the name ("2 cloves garlic, minced").
+  function cookLine(p) {
+    const name = cookName(p);
+    const say = str(p.say, SAY_MAX);
+    if (!say) return [cookAmount(p), name];
+    if (/^(?:to taste|as needed|as desired|for |optional)/i.test(say)) return ['', `${name}, ${say}`];
+    const cut = say.search(/\s*(?:,|\()/);
+    const amount = cut < 0 ? say : say.slice(0, cut);
+    const main = wordsOf(name.split(',')[0]).pop();
+    if (main && wordsOf(amount).includes(main)) {
+      const n = /^[\d\s./\u00bc-\u00be\u2153-\u215e\u2013-]+(?=\s)/.exec(say);
+      return n ? [n[0].trim(), say.slice(n[0].length).trim()] : ['', say];
+    }
+    // "2 large" of Large Eggs is 2 Large Eggs.
+    const inName = wordsOf(name);
+    const short = amount.split(' ').filter((w, n) => !n || !wordsOf(w).length || !wordsOf(w).every((x) => /[a-z]/.test(x) && inName.includes(x))).join(' ');
+    return [short, name + (cut < 0 ? '' : say.slice(cut).replace(/^\s*\(/, ' ('))];
+  }
+
   // A step without its own number or bullet, as the page numbers them.
   const STEP_MARK = /^(?:step\s*\d{1,2}\s*(?:[:.)\u2013-]\s*|$)|\(?\d{1,2}[.)](?:\s+|$)|[-*\u2022]\s+)/i;
   const stepText = (line) => line.replace(STEP_MARK, '').trim();
 
   function cookLink(name, parts, steps) {
-    const recipe = { n: name, i: parts.map((p) => [cookAmount(p), cookName(p)]), s: cleanSteps(steps).split('\n').map(stepText).filter(Boolean) };
+    const recipe = { n: name, i: parts.map(cookLine), s: cleanSteps(steps).split('\n').map(stepText).filter(Boolean) };
     const bytes = new TextEncoder().encode(JSON.stringify(recipe));
     let raw = '';
     for (const b of bytes) raw += String.fromCharCode(b);
@@ -3743,7 +3775,7 @@
   // The app talks to no AI itself. It writes a question that is shared or copied by hand,
   // and reads the reply when it is pasted back.
 
-  const IDEA_LINE = 'item | amount | unit';
+  const IDEA_LINE = 'item | amount | unit | recipe amount';
   const IDEA_NAME = '(name of the meal)';
   const IDEA_STEP = '(short cooking step)';
 
@@ -3767,6 +3799,7 @@
       '',
       (numbered ? 'In that layout, "number" is the number in front of the item in my list, such as #7, or "buy" for things I do not have. For things I have,' : 'In that layout, for things I have,')
         + ' use the exact name and unit from my list, and a plain number for the amount. For items my list counts in pieces, give the number of pieces, such as 4. For part of a can, jar or package, use 0.25, 0.33, 0.5, 0.67 or 0.75. For things used a little at a time, such as oil, spices or rice, write "some" as the amount. Include what I would need to buy.',
+      '"recipe amount" is how much the recipe takes the way a cookbook would say it, such as 2 tablespoons, 1 1/2 cups or 2 slices, without the name of the item. Give it for every item, also where the amount is "some".',
       'Under STEPS, give every step someone needs to cook the meal, one per line, with heat and times. Write amounts there the way a cook would say them, such as 4 tortillas, 1/2 jar or 1 1/2 lb, and never as decimals.',
       '',
       `Today is ${toISO(new Date())}. What I have:`,
@@ -4046,12 +4079,18 @@
   }
 
   // One line of a meal, tied to the item it stands for.
-  function ideaPart(rawName, rawQty, rawUnit, given) {
+  function ideaPart(rawName, rawQty, rawUnit, given, rawSay) {
     const name = str(rawName.replace(/[*_`]/g, '').replace(/^\[.\]\s*/, ''), NAME_MAX);
     if (!name) return null;
     const fits = given ? [given] : ideaItems(name);
     const said = { qty: str(rawQty, 20), unit: str(rawUnit.replace(/[*_`]/g, ''), 30) };
-    return ideaFor(name, fits[0] || null, said, fits.map((i) => i.id));
+    const part = ideaFor(name, fits[0] || null, said, fits.map((i) => i.id));
+    let say = fracWords(rawSay.replace(/[*_`]/g, '').replace(/^[-\u2013\u2014~\u2248\s]+/, '').replace(/\s+/g, ' ').trim());
+    if (say.length > SAY_MAX) say = say.replace(/\s*\(.*$/, '');
+    if (/^some$/i.test(say)) say = '';
+    // An amount the inventory cannot use, such as 2 slices, is still right for the recipe.
+    part.say = str(say || (part.some && ideaAmount(said.qty) != null ? fracWords([said.qty, said.unit].filter(Boolean).join(' ')) : ''), SAY_MAX);
+    return part;
   }
 
   function ideaFor(name, it, said, fits) {
@@ -4083,7 +4122,7 @@
     const at = mealDraft.parts.indexOf(p);
     if (!it || at < 0 || it === partItem(p)) return;
     if (inDraft(it)) { toast(`${it.name} is already in this meal`); return; }
-    mealDraft.parts[at] = ideaFor(name, it, said, fits);
+    mealDraft.parts[at] = Object.assign(ideaFor(name, it, said, fits), { say: p.say });
     drawMealParts();
     drawMealSuggest();
   }
@@ -4123,7 +4162,7 @@
       }
       if (cells.every((c) => /^[-:\s]*$/.test(c)) || /^(item|ingredient|number)s?$/i.test(cells[0].replace(/[*_]/g, ''))) continue;
       if (/^0+(?:\.0+)?$/.test((cells[1] || '').replace(/[*_`]/g, ''))) continue; // listed, but not used
-      const part = ideaPart(cells[0], cells[1] || '', cells[2] || '', given);
+      const part = ideaPart(cells[0], cells[1] || '', cells[2] || '', given, cells[3] || '');
       if (part && meal.parts.length < PARTS_MAX && !meal.parts.some((p) => sameText(p.name, part.name))) meal.parts.push(part);
     }
     for (const m of found) { m.steps = readSteps(m.lines); delete m.lines; }
@@ -4251,6 +4290,8 @@
       const qty = amountInput(p, pack, 'Amount: ' + p.name, p.some);
       const some = el('input', { type: 'checkbox', checked: p.some, 'aria-label': 'Uses only some: ' + p.name });
       some.onchange = () => { p.some = some.checked; qty.disabled = p.some; };
+      const say = el('input', { class: 'part-say', type: 'text', maxlength: String(SAY_MAX), autocomplete: 'off', autocapitalize: 'off', value: p.say || '', placeholder: '2 tablespoons', 'aria-label': 'Recipe amount: ' + p.name });
+      say.oninput = () => { p.say = say.value; };
       return el('li', { class: 'meal-part' },
         el('div', { class: 'meal-part-top' },
           el('span', { class: 'row-name', text: p.name }),
@@ -4259,6 +4300,7 @@
           qty,
           el('span', { class: 'meal-unit', text: pack ? 'pieces' : it ? it.unit : '' }),
           el('label', { class: 'meal-some' }, some, 'Uses only some')),
+        el('label', { class: 'part-recipe' }, 'In the recipe', say),
         p.note || pack ? el('p', { class: 'hint', text: [p.note, pack ? `${pack} in a package.` : ''].filter(Boolean).join(' ') }) : null,
         p.idea && p.idea.fits.length > 1 ? el('p', { class: 'hint' }, `${p.idea.fits.length} of your items fit. `,
           el('button', { class: 'tag-btn', type: 'button', text: 'Change item', 'aria-label': 'Change item: ' + p.name, onclick: () => changeIdea(p) })) : null);
