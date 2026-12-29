@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.22.0'; // sw.js holds the same number
+  const APP_VERSION = '2.23.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -1861,6 +1861,27 @@
   const SEND_ORDER = 'gscomailkr';
   const sendOrder = (a, b) => SEND_ORDER.indexOf(a[0]) - SEND_ORDER.indexOf(b[0]);
 
+  // Items Siri made have only a name. The category and aisle are found here, the same as for one typed in.
+  const siriSeen = new Set();
+  function finishSiriItems() {
+    let filled = false;
+    for (const it of state.items) {
+      if (!it.id.startsWith('siri-') || siriSeen.has(it.id)) continue;
+      siriSeen.add(it.id);
+      if (it.looked || it.stopId || it.choices.length || it.asked || it.qty > 0) continue;
+      if (it.categoryId === 'other') {
+        const cat = suggestCategory(it.name);
+        if (cat !== 'other') {
+          it.categoryId = cat;
+          if (!it.homeSet) it.location = defaultLocation(cat);
+          filled = true;
+        }
+      }
+      queueLookup(it.id, true);
+    }
+    return filled;
+  }
+
   // One round trip with the relay: sends what changed here, takes in what changed elsewhere.
   async function syncNow(opts = {}) {
     if (!sync.on) return false;
@@ -1900,6 +1921,7 @@
       syncProblem = '';
       syncWarned = false;
       ok = true;
+      if (finishSiriItems()) sendSoon();
       if (changed || sentAny || moved) save();
       if (changed) renderShared();
     } catch (err) {
