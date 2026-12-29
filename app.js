@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.28.1'; // sw.js holds the same number
+  const APP_VERSION = '2.29.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -3643,6 +3643,7 @@
   function renderMeals() {
     const r = getRelay();
     $('#here-open').hidden = !r.url || !r.key;
+    $('#now-open').hidden = !sync.on || !r.url || !r.key; // the relay reads and saves in the shared copy
     const body = $('#meals-body');
     if (!state.meals.length) {
       body.replaceChildren(emptyState('No meals yet', 'A meal is a group of items you use together. Make one, then tap Make it when you cook and its items come out of your inventory.'));
@@ -3729,7 +3730,10 @@
 
   // The app behind its own icon is not Safari, and only Safari can hand a page over.
   function openCook(m) {
-    const link = cookLink(m.name, m.parts, m.steps, m.pic);
+    openRecipe(cookLink(m.name, m.parts, m.steps, m.pic));
+  }
+
+  function openRecipe(link) {
     if (navigator.standalone !== true) {
       follow(el('a', { href: link, target: '_blank', rel: 'noopener', hidden: true }));
       return;
@@ -4010,6 +4014,70 @@
     }
     $('#here-dialog').close();
     openIdeas(false, { found, text });
+  }
+
+  // ----- One meal to cook now: the relay picks it, saves it and gives its recipe page -----
+
+  let nowRun = 0;
+  let nowBusy = false;
+  let nowLink = '';
+
+  function openNow() {
+    nowLink = '';
+    showError('#now-error', '');
+    drawNow();
+    $('#now-dialog').showModal();
+    $('#now-dialog').scrollTop = 0;
+  }
+
+  function drawNow() {
+    $('#now-ask').hidden = nowBusy || !!nowLink;
+    $('#now-busy').hidden = !nowBusy;
+    $('#now-done').hidden = !nowLink;
+    $('#now-go').hidden = nowBusy || !!nowLink;
+    $('#now-cook').hidden = !nowLink;
+    $('#now-close').textContent = nowBusy ? 'Stop' : 'Close';
+  }
+
+  function stopNow() {
+    nowRun++;
+    nowBusy = false;
+    drawNow();
+  }
+
+  async function startNow() {
+    const run = ++nowRun;
+    nowBusy = true;
+    showError('#now-error', '');
+    drawNow();
+    let awake = null;
+    try { awake = await navigator.wakeLock.request('screen'); } catch (err) { /* not needed, only nicer */ }
+    let data = null;
+    let problem = '';
+    try {
+      await syncNow(); // the relay picks from the shared copy, so it needs this phone's last changes
+      if (run === nowRun) data = await relay('/cook', null, null, { said: str($('#now-note').value, 200) }, false, 120000);
+    } catch (err) {
+      problem = err.code === 'network' ? 'No answer came. Check your signal, and look in Meals in case the meal was saved.'
+        : err.status === 404 || err.status === 405 ? 'The relay is an older version without this. Update it in Cloudflare.' : err.message;
+    }
+    if (awake) awake.release().catch(() => {});
+    if (run !== nowRun) return;
+    nowBusy = false;
+    // Only the recipe is taken from the answer. The page is always this app's own.
+    const code = data && data.ok === true && typeof data.link === 'string' ? (/#([A-Za-z0-9_-]+)$/.exec(data.link) || [])[1] : '';
+    if (!code) {
+      showError('#now-error', problem || str(data && data.answer, 200) || 'The answer could not be read. Try again.');
+      drawNow();
+      return;
+    }
+    nowLink = new URL('cook.html', window.location.href.split('#')[0]).href.split('?')[0] + '#' + code;
+    $('#now-done').textContent = str(data.answer, 200) || 'Your meal is ready.';
+    drawNow();
+    syncNow(); // brings the new meal to this phone
+    // Some browsers only open a page right after a tap. The button is there for those.
+    if (navigator.standalone === true) follow(el('a', { href: 'x-safari-' + nowLink, hidden: true }));
+    else window.open(nowLink, '_blank');
   }
 
   // The part of a reply meant for reading: the steps, without the list for the app.
@@ -6097,6 +6165,11 @@
   $('#ideas-dialog').addEventListener('close', endAppleWait);
   $('#ideas-close').addEventListener('click', () => { endAppleWait(); $('#ideas-dialog').close(); });
   for (const f of ['#f-name', '#f-qty', '#f-unit']) $(f).addEventListener('input', () => drawPieces({ name: $('#f-name').value, unit: $('#f-unit').value.trim(), qty: num($('#f-qty').value) }));
+  $('#now-open').addEventListener('click', openNow);
+  $('#now-go').addEventListener('click', startNow);
+  $('#now-cook').addEventListener('click', () => { openRecipe(nowLink); $('#now-dialog').close(); });
+  $('#now-close').addEventListener('click', () => { if (nowBusy) stopNow(); else $('#now-dialog').close(); });
+  $('#now-dialog').addEventListener('close', () => { if (nowBusy) stopNow(); });
   $('#here-open').addEventListener('click', openHere);
   $('#here-go').addEventListener('click', startHere);
   $('#here-close').addEventListener('click', () => { if (hereBusy) stopHere(); else $('#here-dialog').close(); });

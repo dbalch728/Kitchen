@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.28.1">
+<link rel="stylesheet" href="app.css?v=2.29.0">
 </head>
 <body>
 
@@ -60,6 +60,7 @@
   <section id="view-meals" class="view" hidden>
     <button id="meal-add" class="btn primary meal-new" type="button">New meal</button>
     <div class="idea-buttons">
+      <button id="now-open" class="btn idea-wide" type="button" hidden>Pick a meal and cook</button>
       <button id="here-open" class="btn idea-wide" type="button" hidden>Get ideas here</button>
       <button id="ask-open" class="btn" type="button">Ask an AI</button>
       <button id="ideas-open" class="btn" type="button">Paste a meal</button>
@@ -553,6 +554,28 @@
   </div>
 </dialog>
 
+<dialog id="now-dialog" aria-labelledby="now-title">
+  <div class="dialog-body">
+    <h2 id="now-title" tabindex="-1" autofocus>Pick a meal and cook</h2>
+    <p id="now-error" class="error" role="alert" hidden></p>
+    <div id="now-ask" class="stack">
+      <p class="hint">Cloudflare’s AI picks one meal from what you have, saves it in Meals and opens the recipe.</p>
+      <label class="field">What are you in the mood for? (optional)
+        <input id="now-note" type="text" maxlength="200" autocomplete="off" autocapitalize="sentences" placeholder="Something quick, no pork">
+      </label>
+      <p class="hint">Your relay sends the AI item names, amounts, expiry dates and meal names. Check the recipe yourself for allergies and food safety.</p>
+    </div>
+    <p id="now-busy" class="ask-done" role="status" hidden>Picking a meal. This can take half a minute, so keep Kitchen open.</p>
+    <p id="now-done" class="ask-done" role="status" hidden></p>
+    <div class="dialog-actions">
+      <button id="now-close" class="btn" type="button">Close</button>
+      <span class="spacer"></span>
+      <button id="now-go" class="btn primary" type="button">Start</button>
+      <button id="now-cook" class="btn primary" type="button" hidden>Open recipe</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="here-dialog" aria-labelledby="here-title">
   <div class="dialog-body">
     <h2 id="here-title" tabindex="-1" autofocus>Get ideas here</h2>
@@ -781,6 +804,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.28.1"></script>
+<script src="app.js?v=2.29.0"></script>
 </body>
 </html>
