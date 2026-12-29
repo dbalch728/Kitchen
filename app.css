@@ -856,7 +856,7 @@ dialog .keep-bar { margin-top: 0; }
 .meal-row > .btn { flex: none; }
 .meal-btns { flex: none; display: grid; gap: 8px; }
 .pic-pick { display: flex; align-items: center; gap: 12px; }
-.pic-pick img { flex: none; border-radius: 10px; background: var(--border); }
+.pic-pick img { flex: none; object-fit: cover; border-radius: 10px; background: var(--border); }
 .pic-pick .field { flex: 1; min-width: 0; }
 .part-recipe { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 15px; color: var(--muted); }
 .part-recipe input { flex: 1; min-width: 0; color: var(--text); }

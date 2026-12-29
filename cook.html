@@ -72,7 +72,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
       const r = JSON.parse(new TextDecoder().decode(Uint8Array.from(raw, (c) => c.charCodeAt(0))));
       const steps = r.s.map((x) => text(x, 5000)).filter(Boolean).slice(0, 300);
       const items = r.i.filter(Array.isArray).map((x) => [text(x[0], 40), text(x[1], 200)]).filter((x) => x[1]).slice(0, 100);
-      return steps.length ? { name: text(r.n, 60) || 'Recipe', items, steps, pic: PICS.includes(r.p) ? `pic-${r.p}.jpg` : 'recipe.jpg' } : null;
+      return steps.length ? { name: text(r.n, 60) || 'Recipe', items, steps, pic: PICS.includes(r.p) ? `pic-${r.p}.jpg` : typeof r.p === 'string' && /^https?:\/\/[a-z0-9.:-]+\/pic\/[0-9a-f]{32}$/i.test(r.p) ? r.p : 'recipe.jpg' } : null;
     } catch (err) {
       return null;
     }

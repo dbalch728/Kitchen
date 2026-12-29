@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.27.0'; // sw.js holds the same number
+  const APP_VERSION = '2.28.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -384,7 +384,8 @@
     ['meat', 'Meat', /\b(steaks?|beef|pork|ribs?|roast|brisket|meatloaf|meatballs?|ham|lamb|chops?|sausages?|bratwursts?|brats|kielbasa|bbq|barbecue)\b/],
     ['pot', 'Cooking pot', /^$/],
   ];
-  const isPic = (v) => PICS.some(([k]) => k === v);
+  const PHOTO = /^photo:[0-9a-f]{32}$/; // a picture of the household's own, kept by the relay
+  const isPic = (v) => PHOTO.test(v) || PICS.some(([k]) => k === v);
   const autoPic = (name) => { const n = name.toLowerCase().replace(/[\u2018\u2019]/g, "'"); return (PICS.find(([, , re]) => re.test(n)) || PICS[PICS.length - 1])[0]; };
   const SAY_MAX = 60; // characters in a recipe amount, such as "2 tablespoons"
   // "say" is only there when it has something, so parts without one are recorded as they always were.
@@ -3712,8 +3713,14 @@
   const STEP_MARK = /^(?:step\s*\d{1,2}\s*(?:[:.)\u2013-]\s*|$)|\(?\d{1,2}[.)](?:\s+|$)|[-*\u2022]\s+)/i;
   const stepText = (line) => line.replace(STEP_MARK, '').trim();
 
+  // The address of a household picture; '' when this device has no relay to get it from.
+  function photoLink(pic) {
+    const base = getRelay().url.replace(/\/+$/, '');
+    return /^https?:\/\//.test(base) ? `${base}/pic/${pic.slice(6)}` : '';
+  }
+
   function cookLink(name, parts, steps, pic) {
-    const recipe = { n: name, p: pic || autoPic(name), i: parts.map(cookLine), s: cleanSteps(steps).split('\n').map(stepText).filter(Boolean) };
+    const recipe = { n: name, p: (PHOTO.test(pic) ? photoLink(pic) : pic) || autoPic(name), i: parts.map(cookLine), s: cleanSteps(steps).split('\n').map(stepText).filter(Boolean) };
     const bytes = new TextEncoder().encode(JSON.stringify(recipe));
     let raw = '';
     for (const b of bytes) raw += String.fromCharCode(b);
@@ -4290,7 +4297,10 @@
     $('#m-steps').value = m ? m.steps : idea ? idea.steps || '' : '';
     $('#m-link-note').hidden = true;
     $('#m-pic').replaceChildren(el('option', { value: '' }), ...PICS.map(([k, label]) => el('option', { value: k, text: label })));
+    if (m && PHOTO.test(m.pic)) photoOption(m.pic);
     $('#m-pic').value = m ? m.pic : '';
+    photoRun++;
+    photoSaid('');
     drawPic();
     $('#m-add').value = '';
     $('#m-delete').hidden = !m;
@@ -4305,9 +4315,85 @@
   function drawPic() {
     const auto = autoPic($('#m-name').value);
     $('#m-pic').options[0].textContent = `Automatic: ${PICS.find(([k]) => k === auto)[1]}`;
-    const src = picFile($('#m-pic').value || auto);
+    const own = PHOTO.test($('#m-pic').value);
+    const src = (own && photoLink($('#m-pic').value)) || picFile(own ? auto : $('#m-pic').value || auto);
+    $('#m-photo').textContent = [...$('#m-pic').options].some((o) => PHOTO.test(o.value)) ? 'Replace my picture' : 'Add a picture';
     if ($('#m-pic-show').getAttribute('src') !== src) $('#m-pic-show').setAttribute('src', src);
   }
+  // ----- A picture of one's own -----
+
+  const PHOTO_SIDE = 1000; // pixels along the longer side
+  const PHOTO_CHARS = 380000; // of base64; the relay takes 400,000
+  let photoRun = 0; // tells an upload that the form it was for has gone
+
+  function photoOption(pic) {
+    for (const o of [...$('#m-pic').options]) if (PHOTO.test(o.value)) o.remove();
+    $('#m-pic').options[0].after(el('option', { value: pic, text: 'My picture' }));
+  }
+
+  function photoSaid(text, busy) {
+    $('#m-photo-note').textContent = text;
+    $('#m-photo-note').hidden = !text;
+    $('#m-photo').disabled = !!busy;
+    $('#m-save').disabled = !!busy;
+  }
+
+  // A smaller copy, drawn afresh, so the place and time a photo was taken do not go along.
+  async function shrink(file) {
+    const link = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = link;
+      await img.decode();
+      const scale = Math.min(1, PHOTO_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      for (const q of [0.8, 0.65, 0.5, 0.35]) {
+        const data = c.toDataURL('image/jpeg', q).split(',')[1] || '';
+        if (data.length <= PHOTO_CHARS) return data;
+      }
+      return '';
+    } finally {
+      URL.revokeObjectURL(link);
+    }
+  }
+
+  async function addPhoto() {
+    const file = $('#m-photo-file').files[0];
+    $('#m-photo-file').value = '';
+    if (!file) return;
+    const run = ++photoRun;
+    photoSaid('Adding the picture\u2026', true);
+    let problem = '';
+    let id = '';
+    try {
+      const data = await shrink(file).catch(() => '');
+      if (!data) problem = 'That picture could not be read. Try another one.';
+      else id = str((await relay('/pic', null, null, { data }, false, 60000)).id, 40);
+    } catch (err) {
+      problem = err.code === 'network' ? 'The picture was not added. Check your signal and try again.'
+        : err.status === 404 || err.status === 405 ? 'The relay is an older version without pictures. Update it in Cloudflare.' : err.message;
+    }
+    if (run !== photoRun) return;
+    if (!problem && !PHOTO.test('photo:' + id)) problem = 'The picture was not added. Try again.';
+    photoSaid(problem || 'Added. Tap Save to keep it with the meal.');
+    if (problem) return;
+    photoOption('photo:' + id);
+    $('#m-pic').value = 'photo:' + id;
+    drawPic();
+  }
+
+  function pickPhoto() {
+    // Without phone syncing the relay cannot tell which pictures are still in use.
+    if (!sync.on) { photoSaid('Your own pictures need phone syncing. Turn it on under Sharing in Setup.'); return; }
+    $('#m-photo-file').click();
+  }
+
   const picFile = (k) => (k === 'pot' ? 'recipe.jpg' : `pic-${k}.jpg`);
 
   // The amount of a part: pieces when the item comes in packs of them, otherwise what the item is counted in.
@@ -5996,6 +6082,8 @@
   $('#m-delete').addEventListener('click', deleteMeal);
   $('#m-link').addEventListener('click', copyCook);
   $('#m-pic').addEventListener('change', drawPic);
+  $('#m-photo').addEventListener('click', pickPhoto);
+  $('#m-photo-file').addEventListener('change', addPhoto);
   $('#m-name').addEventListener('input', drawPic);
   $('#m-add').addEventListener('input', drawMealSuggest);
   $('#m-add').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addPart($('#m-add').value); } });

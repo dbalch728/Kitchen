@@ -44,6 +44,7 @@ a.back { display: inline-block; padding: 12px 0; }
 
 <h2>Recipe pages</h2>
 <p>Cook opens a page that holds one recipe: the meal's name, its ingredients and its directions. All of that is inside the link itself, in a part that browsers do not send to the website. Anyone you give the link to can read that recipe, and nothing else.</p>
+<p>If you add your own picture to a meal, a smaller copy without the place and time it was taken is stored in the household's Cloudflare database. The recipe link then also holds the picture's address, which includes the address of the household's relay. Anyone with that address can see the picture. A picture no meal uses any more is deleted when another one is added, once it is a week old.</p>
 
 <h2>Who else is involved</h2>
 <p>GitHub hosts the app's files, and Cloudflare runs the relay and database. Like any website host, they can see your internet address when the app contacts them. Your list is not stored on GitHub.</p>
