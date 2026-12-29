@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.23.0'; // sw.js holds the same number
+  const APP_VERSION = '2.24.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -354,11 +354,15 @@
       const name = m && str(m.name, 60);
       if (!name || typeof m.id !== 'string' || !m.id || mealIds.has(m.id)) continue;
       mealIds.add(m.id);
-      s.meals.push({ id: m.id, name, parts: (Array.isArray(m.parts) ? m.parts : []).filter((p) => p && str(p.name, NAME_MAX)).slice(0, PARTS_MAX).map(cleanPart) });
+      s.meals.push({ id: m.id, name, parts: (Array.isArray(m.parts) ? m.parts : []).filter((p) => p && str(p.name, NAME_MAX)).slice(0, PARTS_MAX).map(cleanPart), steps: cleanSteps(m.steps).slice(0, STEPS_MAX) });
     }
     return s;
   }
   const PARTS_MAX = 60;
+  const STEPS_MAX = 5000; // characters in a meal's directions, about two pages
+  const MEAL_MAX = 19000; // characters in a whole meal: the relay refuses records over 20,000
+  // Directions: one step per line, without empty lines.
+  const cleanSteps = (v) => (typeof v === 'string' ? v.split(/\r\n|[\r\n\u2028\u2029]/).map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n') : '');
   const cleanPart = (p) => ({ item: str(p.item, 60), name: str(p.name, NAME_MAX), qty: num(p.qty) || 1, some: !!p.some });
 
   // Whether one of the packages in stock is open: 1 or 0, and 0 when there are none.
@@ -417,7 +421,7 @@
       m['l:' + it.id] = pick(it, ITEM_LIST);
       m['k:' + it.id] = pick(it, ITEM_STOCK);
     }
-    for (const x of s.meals) m['r:' + x.id] = { name: x.name, parts: x.parts };
+    for (const x of s.meals) m['r:' + x.id] = Object.assign({ name: x.name, parts: x.parts }, x.steps ? { steps: x.steps } : null);
     return m;
   }
 
@@ -506,6 +510,10 @@
         // Meals another phone shared before this one was updated are waiting in the shared records.
         if (sync.on && !Array.isArray(parsed.meals)) {
           parsed.meals = Object.keys(sync.truth).filter((k) => k.startsWith('r:')).map((k) => Object.assign({}, plainObj(sync.truth[k]), { id: k.slice(2) }));
+        }
+        // So are directions, which versions before 2.24 did not know about.
+        if (sync.on) {
+          for (const m of parsed.meals) if (m && !has(m, 'steps')) m.steps = plainObj(sync.truth['r:' + m.id]).steps;
         }
         const s = normalize(parsed);
         if (sync.on) view = textMap(toMap(s));
@@ -3618,8 +3626,83 @@
             short.length ? tag(`Short on ${short.length}`, 'warn') : tag('Have everything', 'info'),
             short.length ? el('span', { class: 'brand', text: 'Need: ' + short.map(partName).join(', ') }) : null)),
         toBuy.length ? el('button', { class: 'tag-btn', type: 'button', text: 'Add missing to list', 'aria-label': 'Add missing to list: ' + m.name, onclick: () => buyFor(m.id) }) : null),
-      el('button', { class: 'btn small', type: 'button', text: 'Make it', 'aria-label': 'Make it: ' + m.name, onclick: () => openMake(m.id) }));
+      el('div', { class: 'meal-btns' },
+        el('button', { class: 'btn small', type: 'button', text: 'Make it', 'aria-label': 'Make it: ' + m.name, onclick: () => openMake(m.id) }),
+        m.steps ? el('button', { class: 'btn small', type: 'button', text: 'Cook', 'aria-label': 'Cook: ' + m.name, onclick: () => openCook(m) }) : null));
   }
+
+  // ----- The recipe page -----
+  //
+  // cook.html shows one recipe, all of it carried in its address after the #. That part is not
+  // sent to the website, and it stays with the page when an iPhone hands it to another screen.
+
+  // How much of a part, as a cook would say it.
+  function cookAmount(p) {
+    if (p.some) return 'some';
+    if (!(p.qty > 0)) return '';
+    const it = partItem(p);
+    const pack = packOf(it);
+    if (pack) return String(piecesIn(p.qty, pack));
+    let n = fracQty(p.qty);
+    if (n.includes('.') && !byWeight(it)) n = fracQty(nearQty(p.qty));
+    const unit = it ? it.unit : '';
+    return unit && unit !== 'ct' ? `${n} ${unit}` : n;
+  }
+
+  // "Kroger\u00ae Flour Tortillas, Soft Taco Size, 10 Count" without the marks and the package size.
+  const cookName = (p) => partName(p).replace(/[\u00ae\u2122\u00a9]/g, '').replace(/,?\s*\b\d+[ -]?(?:count|ct|pack|pk)\b\.?/gi, '').replace(/\s+/g, ' ').trim() || partName(p);
+
+  // A step without its own number or bullet, as the page numbers them.
+  const STEP_MARK = /^(?:step\s*\d{1,2}\s*(?:[:.)\u2013-]\s*|$)|\(?\d{1,2}[.)](?:\s+|$)|[-*\u2022]\s+)/i;
+  const stepText = (line) => line.replace(STEP_MARK, '').trim();
+
+  function cookLink(name, parts, steps) {
+    const recipe = { n: name, i: parts.map((p) => [cookAmount(p), cookName(p)]), s: cleanSteps(steps).split('\n').map(stepText).filter(Boolean) };
+    const bytes = new TextEncoder().encode(JSON.stringify(recipe));
+    let raw = '';
+    for (const b of bytes) raw += String.fromCharCode(b);
+    return new URL('cook.html', window.location.href.split('#')[0]).href.split('?')[0] + '#' + btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  // The app behind its own icon is not Safari, and only Safari can hand a page over.
+  function openCook(m) {
+    const link = cookLink(m.name, m.parts, m.steps);
+    if (navigator.standalone !== true) {
+      follow(el('a', { href: link, target: '_blank', rel: 'noopener', hidden: true }));
+      return;
+    }
+    let left = false;
+    const gone = () => { left = true; };
+    document.addEventListener('visibilitychange', gone, { once: true });
+    window.addEventListener('blur', gone, { once: true });
+    setTimeout(() => {
+      document.removeEventListener('visibilitychange', gone);
+      window.removeEventListener('blur', gone);
+      if (!left) toast('If Safari did not open, tap the meal, then Copy recipe link, and paste it in Safari.');
+    }, 2500);
+    follow(el('a', { href: 'x-safari-' + link, hidden: true }));
+  }
+
+  function follow(a) {
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
+  async function copyCook() {
+    const steps = cleanSteps($('#m-steps').value);
+    const said = $('#m-link-note');
+    said.hidden = false;
+    if (!steps) { said.textContent = 'Write the directions first.'; return; }
+    if (steps.length > STEPS_MAX) { said.textContent = tooLong(steps); return; }
+    try {
+      await navigator.clipboard.writeText(cookLink(str($('#m-name').value, 60) || 'Recipe', mealDraft.parts, steps));
+      said.textContent = 'Copied. Paste it in Safari\u2019s address bar.';
+    } catch (err) {
+      said.textContent = 'Copying did not work. Try again.';
+    }
+  }
+  const tooLong = (steps) => `The directions are too long by ${steps.length - STEPS_MAX} characters. The most is about two pages.`;
 
   // The item for a part, made if it no longer exists.
   function needItem(p) {
@@ -3662,6 +3745,7 @@
 
   const IDEA_LINE = 'item | amount | unit';
   const IDEA_NAME = '(name of the meal)';
+  const IDEA_STEP = '(short cooking step)';
 
   const IDEA_NUMBERED = 'number | ' + IDEA_LINE;
   const ideaStock = () => state.items.filter((i) => i.tracked && i.qty > 0)
@@ -3674,14 +3758,16 @@
       'Suggest 3 meals I can cook at home, using mostly what I have. Use what expires soonest first, and do not use fresh food that is past its date.',
       ...(note ? ['Also: ' + note] : []),
       '',
-      'Give short cooking steps for each meal. Then, at the end of your reply, list each meal once more in exactly this layout, so that my app can read it:',
+      'List each meal in exactly this layout, so that my app can read it:',
       '',
       'MEAL: ' + IDEA_NAME,
       '- ' + (numbered ? IDEA_NUMBERED : IDEA_LINE),
+      'STEPS:',
+      '1. ' + IDEA_STEP,
       '',
       (numbered ? 'In that layout, "number" is the number in front of the item in my list, such as #7, or "buy" for things I do not have. For things I have,' : 'In that layout, for things I have,')
         + ' use the exact name and unit from my list, and a plain number for the amount. For items my list counts in pieces, give the number of pieces, such as 4. For part of a can, jar or package, use 0.25, 0.33, 0.5, 0.67 or 0.75. For things used a little at a time, such as oil, spices or rice, write "some" as the amount. Include what I would need to buy.',
-      'In the cooking steps, write amounts the way a cook would say them, such as 4 tortillas, 1/2 jar or 1 1/2 lb, and never as decimals.',
+      'Under STEPS, give every step someone needs to cook the meal, one per line, with heat and times. Write amounts there the way a cook would say them, such as 4 tortillas, 1/2 jar or 1 1/2 lb, and never as decimals.',
       '',
       `Today is ${toISO(new Date())}. What I have:`,
       ...have.map((i, n) => `${numbered ? '#' + (n + 1) : '-'} ${i.name}: ${packOf(i) ? plural(piecesIn(i.qty, packOf(i)), 'piece') : fmtQty(i.qty) + (i.unit ? ' ' + i.unit : '')}${i.open > 0 ? ', ' + openText(i) : ''}${i.expiry ? ', expires ' + i.expiry : ''}`),
@@ -3869,6 +3955,43 @@
     return fracWords(steps).length > 80 && !steps.startsWith(ideaQuestion('').slice(0, 40)) ? fracWords(steps) : '';
   }
 
+  // The steps in some lines of a reply, one per line. With numbered steps, what follows them is left out.
+  function readSteps(lines) {
+    const out = [];
+    let numbers = false;
+    let gap = false;
+    for (const raw of lines) {
+      const line = raw.replace(/\*\*|__|`/g, '').replace(/^\s*#+\s*/, '').replace(/\s+/g, ' ').trim();
+      if (/^[-*_\s]*$/.test(line)) { gap = true; continue; }
+      const numbered = /^(?:step\s*\d|\(?\d{1,2}[.)]\s)/i.test(line);
+      const heading = /:$/.test(line) && line.length < 60;
+      const text = stepText(line);
+      if (numbers && !numbered && !heading) {
+        if (gap && !/^[-*\u2022]\s/.test(line)) break;
+        if (text) out[out.length - 1] += ' ' + text; // the rest of the step before
+      } else if (text && text !== IDEA_STEP) {
+        if (numbered && !numbers) { numbers = true; if (!out.every((x) => /:$/.test(x))) out.length = 0; } // an introduction
+        out.push(text);
+      }
+      gap = false;
+    }
+    return cleanSteps(fracWords(out.join('\n'))).slice(0, STEPS_MAX);
+  }
+
+  // An answer with its steps apart from the lists: those under a line with the meal's name.
+  function stepsByName(text, meals) {
+    const at = text.search(/^[\s*#_]*MEAL:/m);
+    if (at <= 0) return;
+    const lines = text.slice(0, at).split(/\r?\n/);
+    const plain = (x) => ' ' + wordsOf(x).join(' ') + ' ';
+    const starts = meals.map((m) => lines.findIndex((x) => plain(x).includes(plain(m.name)) && x.length < m.name.length + 30));
+    meals.forEach((m, n) => {
+      if (m.steps || starts[n] < 0) return;
+      const end = Math.min(...starts.filter((x) => x > starts[n]), lines.length);
+      m.steps = readSteps(lines.slice(starts[n] + 1, end));
+    });
+  }
+
   // ----- Reading the reply -----
 
   // "1/2", "1 1/2", "\u00bd", "2-3" (the larger) or 0.5; null for "some" and "to taste".
@@ -3970,15 +4093,24 @@
   function readIdeas(text, numbered) {
     const found = [];
     let meal = null;
+    let steps = null; // the lines after STEPS
     for (const raw of String(text).slice(0, 60000).split(/\r?\n/)) {
       const line = raw.replace(/\u00a0/g, ' ').trim();
       const head = /^[\s#>*_\-\d.)]*meal(?:\s*\d+)?[*_\s]*:[*_\s]*(.+)$/i.exec(line);
       if (head) {
         const name = str(head[1].replace(/[*_`#]/g, ''), 60);
-        meal = name === IDEA_NAME || !name ? null : { name, parts: [] }; // the question itself, pasted along
+        steps = null;
+        meal = name === IDEA_NAME || !name ? null : { name, parts: [], lines: [], steps: '' }; // the question itself, pasted along
         if (meal) found.push(meal);
         continue;
       }
+      const under = /^[\s#>*_-]*(?:cooking )?(?:steps|directions|instructions|method)[*_\s]*(?::[*_\s]*(.*)|)$/i.exec(line);
+      if (meal && under && !line.includes('|')) {
+        steps = meal.lines;
+        if (under[1]) steps.push(under[1]);
+        continue;
+      }
+      if (steps && (/^\(?\d{1,2}[.)]\s/.test(line) || !/^[-*\u2022\s]*\|?[^|]*\|[^|]*(?:\||$)/.test(line))) { steps.push(raw); continue; }
       if (!meal || !line.includes('|')) continue;
       const cells = line.replace(/^[-*\u2022\s]*\|?/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
       let given = null;
@@ -3994,12 +4126,18 @@
       const part = ideaPart(cells[0], cells[1] || '', cells[2] || '', given);
       if (part && meal.parts.length < PARTS_MAX && !meal.parts.some((p) => sameText(p.name, part.name))) meal.parts.push(part);
     }
+    for (const m of found) { m.steps = readSteps(m.lines); delete m.lines; }
+    stepsByName(String(text).slice(0, 60000), found);
     // A meal named twice counts once, with the longer list.
     const out = [];
     for (const m of found.filter((x) => x.parts.length)) {
       const i = out.findIndex((x) => sameText(x.name, m.name));
       if (i < 0) out.push(m);
-      else if (m.parts.length > out[i].parts.length) out[i] = m;
+      else {
+        const kept = m.parts.length > out[i].parts.length ? m : out[i];
+        kept.steps = kept.steps || m.steps || out[i].steps;
+        out[i] = kept;
+      }
     }
     return out.slice(0, 20);
   }
@@ -4055,10 +4193,11 @@
     $('#ideas-find').hidden = ideas.length > 0;
     $('#ideas-title').textContent = ideaHere ? 'Meal ideas' : 'Paste a meal';
     $('#ideas-again').hidden = !ideas.length || ideaHere;
-    const steps = ideas.length ? ideaSteps(ideaText) : '';
+    const steps = ideas.some((m) => m.steps) ? ideas.filter((m) => m.steps).map((m) => m.name + '\n' + m.steps.split('\n').map((x, n) => `${n + 1}. ${x}`).join('\n')).join('\n\n') : ideas.length ? ideaSteps(ideaText) : '';
     $('#ideas-more').hidden = !steps;
     $('#ideas-steps').textContent = steps;
-    $('#ideas-kept').textContent = ideaHere ? 'Only the meal and its items are kept. Read or copy the cooking steps before you close this.' : 'Only the meal and its items are kept. The cooking steps stay in your AI app.';
+    $('#ideas-kept').textContent = !ideas.length ? '' : ideas.every((m) => m.steps) ? 'Nothing is kept until you tap Review and save the meal. Its directions are saved with it.'
+      : 'Nothing is kept until you tap Review and save the meal. The directions could not be read for every meal, so check them there.';
     $('#ideas-list').hidden = !ideas.length;
     $('#ideas-list').replaceChildren(!ideas.length ? '' : card(ideas.map((m) => {
       const short = m.parts.filter((p) => !partItem(p) || shortBy(p) > 0);
@@ -4085,6 +4224,8 @@
     mealDraft = { id: m ? m.id : null, parts: m ? m.parts.map((p) => ({ ...p, name: partName(p) })) : idea ? idea.parts.map((p) => ({ ...p })) : [] };
     $('#meal-title').textContent = m ? 'Edit meal' : 'New meal';
     $('#m-name').value = m ? m.name : idea ? idea.name : '';
+    $('#m-steps').value = m ? m.steps : idea ? idea.steps || '' : '';
+    $('#m-link-note').hidden = true;
     $('#m-add').value = '';
     $('#m-delete').hidden = !m;
     showError('#m-error', '');
@@ -4253,6 +4394,9 @@
     if (!parts.length) return fail('Add at least one item.');
     const blank = parts.find((p) => !p.some && !(p.qty > 0));
     if (blank) return fail(`Enter how much ${blank.name} it takes, or tick Uses only some.`);
+    const steps = cleanSteps($('#m-steps').value);
+    if (steps.length > STEPS_MAX) return fail(tooLong(steps));
+    if (JSON.stringify({ name, parts: parts.map(cleanPart), steps }).length > MEAL_MAX) return fail('This meal is too long to save. Shorten the directions or remove some items.');
     const fresh = [];
     commit(() => {
       for (const p of parts) {
@@ -4265,6 +4409,7 @@
       if (!m) { m = { id: uid() }; state.meals.push(m); }
       m.name = name;
       m.parts = parts.map(cleanPart);
+      m.steps = steps;
     });
     $('#meal-dialog').close();
     fresh.forEach((x) => queueLookup(x, true));
@@ -5770,6 +5915,7 @@
   $('#meal-form').addEventListener('submit', saveMeal);
   $('#m-cancel').addEventListener('click', () => $('#meal-dialog').close());
   $('#m-delete').addEventListener('click', deleteMeal);
+  $('#m-link').addEventListener('click', copyCook);
   $('#m-add').addEventListener('input', drawMealSuggest);
   $('#m-add').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addPart($('#m-add').value); } });
   $('#product-close').addEventListener('click', () => $('#product-dialog').close());

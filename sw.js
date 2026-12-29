@@ -2,7 +2,7 @@
 // Keeps a copy of the app on the device so it opens without a signal. Items are not stored
 // here, and requests to other sites (the relay, Kroger's pictures) are never touched.
 // VERSION must match APP_VERSION in app.js: changing it is what tells devices to update.
-const VERSION = '2.23.0';
+const VERSION = '2.24.0';
 const CACHE = 'kitchen-' + VERSION;
 const READER = 'kitchen-reader'; // the barcode reader: large, seldom changes, kept from its first use
 const PAGE = './';

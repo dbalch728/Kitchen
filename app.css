@@ -854,6 +854,8 @@ dialog .keep-bar { margin-top: 0; }
 .ask-more pre { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 14px; -webkit-user-select: text; user-select: text; }
 .meal-part > .hint { margin: 6px 0 0; }
 .meal-row > .btn { flex: none; }
+.meal-btns { flex: none; display: grid; gap: 8px; }
+#m-steps { font-size: 16px; font-weight: 400; color: var(--text); }
 .meal-parts { margin: 0; padding: 0; list-style: none; }
 .meal-part { padding: 10px 0; border-top: 1px solid var(--border); }
 .meal-part:first-child { border-top: 0; padding-top: 0; }

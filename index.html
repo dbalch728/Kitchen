@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.23.0">
+<link rel="stylesheet" href="app.css?v=2.24.0">
 </head>
 <body>
 
@@ -294,6 +294,12 @@
       <button id="m-pick" class="btn meal-new" type="button">From inventory</button>
     </div>
     <p class="hint">Amounts use the item’s own unit. Tick Uses only some for things like rice or oil: making the meal marks the package open but does not take one away.</p>
+    <label class="field">Directions, one step per line
+      <textarea id="m-steps" rows="7" autocapitalize="sentences" placeholder="Brown the turkey, about 7 minutes."></textarea>
+    </label>
+    <button id="m-link" class="btn meal-new" type="button">Copy recipe link</button>
+    <p id="m-link-note" class="hint" role="status" hidden></p>
+    <p class="hint">Once a meal has directions, Cook opens it as a large page in Safari. Hold your iPhone near HomeView to send it there.</p>
     <div class="dialog-actions">
       <button id="m-delete" class="btn danger" type="button">Delete</button>
       <span class="spacer"></span>
@@ -766,6 +772,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.23.0"></script>
+<script src="app.js?v=2.24.0"></script>
 </body>
 </html>
