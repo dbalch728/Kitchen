@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.30.0'; // sw.js holds the same number
+  const APP_VERSION = '2.31.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -2827,7 +2827,12 @@
         lookupReady() ? el('button', { class: 'btn', type: 'button', text: 'Send to Kroger cart', onclick: openCart }) : null));
     }
     if (todo.length) body.append(foldSection('buy', 'To buy', todo.length, buy));
-    if (cart.length) body.append(groupHeader('In cart', { count: cart.length }), card(cart.map(listRow)));
+    if (cart.length) {
+      body.append(el('div', { class: 'group-row' },
+        groupHeader('In cart', { count: cart.length }),
+        el('button', { class: 'btn small', type: 'button', text: 'Uncheck all', onclick: uncheckAll })), card(cart.map(listRow)));
+    }
+    if (onList.length) body.append(el('div', { class: 'list-tools' }, el('button', { class: 'btn danger', id: 'remove-all', type: 'button', text: 'Remove all', onclick: removeAll })));
     const last = state.items.filter((i) => !i.onList && lastOpen(i)).sort(byName);
     if (last.length) {
       body.append(foldSection('open', 'Open at home', last.length, [
@@ -5259,6 +5264,19 @@
   function checkAll() {
     const todo = state.items.filter((i) => i.onList && !i.inCart);
     commit(() => todo.forEach((i) => { i.inCart = true; }), { undo: true, message: `${plural(todo.length, 'item')} checked` });
+  }
+
+  function uncheckAll() {
+    const inCart = state.items.filter((i) => i.onList && i.inCart);
+    commit(() => inCart.forEach((i) => { i.inCart = false; }), { undo: true, message: `${plural(inCart.length, 'item')} unchecked` });
+  }
+
+  async function removeAll() {
+    const count = () => state.items.filter((i) => i.onList).length;
+    const both = sync.on ? ' This clears the list on every phone that shares it.' : '';
+    if (!await confirmDialog('Remove everything from the list?', `${plural(count(), 'item')} will come off your grocery list, checked or not.${both} Your inventory does not change. If you bought these, use Done shopping instead.`, 'Remove all', true)) return;
+    const gone = count(); // the other phone may have changed the list meanwhile
+    if (gone) commit(() => state.items.filter((i) => i.onList).forEach(takeOffList), { undo: true, message: `${plural(gone, 'item')} removed from your list` });
   }
 
   function showError(sel, text) {

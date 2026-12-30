@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.30.0">
+<link rel="stylesheet" href="app.css?v=2.31.0">
 </head>
 <body>
 
@@ -27,7 +27,10 @@
   <!-- Grocery list -->
   <section id="view-list" class="view">
     <form id="add-form" class="add-form" autocomplete="off">
-      <input id="add-name" type="text" placeholder="Add an item" aria-label="Item to add to the list" maxlength="200" enterkeyhint="done" autocapitalize="sentences">
+      <div class="search">
+        <input id="add-name" type="text" placeholder="Add an item" aria-label="Item to add to the list" maxlength="200" enterkeyhint="done" autocapitalize="sentences">
+        <button class="icon-btn" type="button" aria-label="Clear"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
       <button class="btn primary" type="submit">Add</button>
       <button id="scan-list" class="btn icon-only" type="button" aria-label="Scan a barcode"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12M7.5 6v12M11 6v8M14 6v8M17.5 6v12M20 6v12"/></svg></button>
       <button id="past-open" class="btn icon-only" type="button" aria-label="Past items"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 9A8 8 0 1 1 4 12M4 4.5V9h4.5M12 8v4.5l3 1.8"/></svg></button>
@@ -813,6 +816,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.30.0"></script>
+<script src="app.js?v=2.31.0"></script>
 </body>
 </html>

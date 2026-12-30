@@ -370,7 +370,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
 /* ---------- Grocery list ---------- */
 
 .add-form { display: flex; gap: 8px; }
-.add-form input { flex: 1; height: 46px; border-radius: var(--radius); }
+.add-form .search { flex: 1; min-width: 0; }
+.add-form input { height: 46px; border-radius: var(--radius); }
 .add-form .btn { min-height: 46px; }
 
 .add-find { display: grid; gap: 8px; margin-top: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
@@ -453,7 +454,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 
 /* A search box with an x that empties it. The x only shows when there is something to clear. */
 .search { position: relative; }
-.search input { padding-right: 44px; }
+.search input:not(:placeholder-shown) { padding-right: 42px; }
 .search input::-webkit-search-cancel-button { display: none; }
 .search .icon-btn { position: absolute; top: 0; right: 0; width: 44px; height: 44px; }
 .search input:placeholder-shown + .icon-btn { display: none; }
@@ -729,6 +730,8 @@ textarea {
 .list-total p:first-child { display: flex; justify-content: space-between; font-size: 17px; }
 .list-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .list-tools .btn { flex: 1 1 auto; }
+.group-row { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 6px; }
+.group-row .group { margin: 0 4px; }
 #cart-how { margin-bottom: 10px; }
 .cart-row.is-off .paste-main { opacity: 1; }
 .cart-row.is-off .paste-fixed { opacity: 0.45; }
