@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.31.0'; // sw.js holds the same number
+  const APP_VERSION = '2.32.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -991,20 +991,119 @@
 
   async function fetchMatches(name) {
     if (!state.settings.storeId) throw relayError('setup', 'Choose your store under Setup first.');
-    const data = await relay('/products', { term: searchWords(name), loc: state.settings.storeId, limit: '8' });
-    return analyze(data.products);
+    const data = await relay('/products', { term: searchWords(splitSize(name).name), loc: state.settings.storeId, limit: '10' });
+    const products = Array.isArray(data.products) ? data.products : [];
+    return { ...analyze(products.slice(0, 8)), products };
+  }
+
+  // A list from the Kroger app gives a product's full name and its size, but not its number.
+  // "Classic Hummus - 8 oz" is the name Classic Hummus and the size 8 oz.
+  function splitSize(text) {
+    const cut = text.lastIndexOf(' - ');
+    const size = cut > 0 ? text.slice(cut + 3).trim() : '';
+    return /^[\d.]/.test(size) && size.length <= 40 && /[a-z]/i.test(size) ? { name: text.slice(0, cut).trim(), size } : { name: text.trim(), size: '' };
+  }
+  const bareText = (v) => String(v || '').normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f\u00ae\u2122\u00a9\u2020\u2021'\u2019]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9%./]+/g, ' ').trim();
+  const bareSize = (v) => bareText(v).replace(/(\d)([a-z])/g, '$1 $2')
+    .replace(/\b(?:ounces?|oz\.)(?= |$)/g, 'oz').replace(/\b(?:pounds?|lbs)\b/g, 'lb').replace(/\bcount\b/g, 'ct').replace(/\bgallons?\b/g, 'gal').replace(/\bfluid\b/g, 'fl');
+
+  // The one product with exactly this name and size, or null: a near miss is left for a person.
+  function exactProduct(name, size, products) {
+    const said = splitSize(name);
+    const wantSize = bareSize(size || said.size);
+    const names = [bareText(said.name), bareText(name)];
+    if (!wantSize && names[0].split(' ').length < 3) return null; // "Milk" could be any milk
+    const found = [...new Map(products.filter((p) => goodProduct(p) && names.includes(bareText(p.name))).map((p) => [p.upc, p])).values()];
+    const fits = wantSize ? found.filter((p) => p.size && bareSize(p.size) === wantSize) : found;
+    if (fits.length === 1) return fits[0];
+    return !fits.length && found.length === 1 && !found[0].size ? found[0] : null;
+  }
+
+  // Ties an item to a product: its picture, price, barcode, brand and shelf. When the product is
+  // already kept under another name, the new line becomes that item. Returns the item that stays.
+  function adoptProduct(it, p) {
+    const code = productCode(p);
+    const owner = code ? findByCode(code) : null;
+    notePrice(p.upc, p);
+    const unused = !it.codes.length && !it.buys && !it.min && !(it.qty > 0) && !state.meals.some((m) => m.parts.some((x) => x.item === it.id));
+    if (owner && owner !== it && unused) {
+      if (it.onList && owner.onList && !owner.inCart) owner.listQty = Math.max(owner.listQty, it.listQty);
+      absorbItem(owner, it);
+      rememberName(owner, it.name);
+      state.items = state.items.filter((i) => i !== it);
+      owner.was = cleanWas(owner.was, owner.name);
+      owner.buyAs = p.upc;
+      return owner;
+    }
+    it.buyAs = p.upc;
+    if (code && !owner) attachCode(it, code, p);
+    else {
+      noteBrand(it, p);
+      const spot = it.stopSource !== 'manual' ? productSpot(p) : null;
+      if (spot && applySpot(it, spot)) it.looked = toISO(new Date());
+    }
+    return it;
+  }
+
+  // Items on the list that look like Kroger's own names but are not tied to a product yet are
+  // searched for once. A name with no exact match is tried again after a week.
+  const TRIED_KEY = 'kitchen.tried.v1'; // on this device only
+  const TRY_AGAIN = 7 * 24 * 3600 * 1000;
+  const importSizes = new Map(); // item id -> the size its line gave
+  const matching = new Set();
+  let matchRetry = 0;
+  const tried = (() => { try { const v = JSON.parse(localStorage.getItem(TRIED_KEY)); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch (err) { return {}; } })();
+  const triedKey = (it) => state.settings.storeId + ':' + it.id + ':' + bareText(it.name).slice(0, 60);
+  const wasTried = (it) => Date.now() - (Number(tried[triedKey(it)]) || 0) < TRY_AGAIN;
+  function noteTried(it) {
+    for (const k of Object.keys(tried)) if (!(Date.now() - tried[k] < TRY_AGAIN)) delete tried[k];
+    tried[triedKey(it)] = Date.now();
+    try { localStorage.setItem(TRIED_KEY, JSON.stringify(tried)); } catch (err) { /* it is only tried again */ }
+  }
+  const looksLikeKroger = (it) => importSizes.has(it.id) || !!splitSize(it.name).size || /[\u00ae\u2122]/.test(it.name) || it.name.trim().split(/\s+/).length >= 4;
+
+  function matchList() {
+    if (!lookupReady() || document.hidden || Date.now() < matchRetry) return;
+    for (const { id } of state.items.filter((i) => i.onList && !i.inCart && !productOf(i) && !matching.has(i.id) && looksLikeKroger(i) && !wasTried(i))) {
+      matching.add(id);
+      chain = chain.then(async () => {
+        try {
+          if (Date.now() < matchRetry) return;
+          const it = state.items.find((i) => i.id === id);
+          if (it && it.onList && !productOf(it)) await lookupItem(id, true);
+        } catch (err) {
+          matchRetry = Date.now() + 60000; // no signal: the list works without it
+        } finally {
+          matching.delete(id);
+        }
+      });
+    }
   }
 
   // Looks one item up and files it. Returns 'set', 'choose', 'none' or 'skip'.
-  async function lookupItem(id) {
+  // With "forProduct" only its product is wanted: where it is filed already stays as it is.
+  async function lookupItem(id, forProduct) {
     let it = state.items.find((i) => i.id === id);
-    if (!it || it.stopSource === 'manual') return 'skip';
+    if (!it || (it.stopSource === 'manual' && !forProduct)) return 'skip';
     const result = await fetchMatches(it.name);
     it = state.items.find((i) => i.id === id); // the data may have been replaced while waiting
-    if (!it || it.stopSource === 'manual') return 'skip';
-    it.looked = toISO(new Date());
+    if (!it || (it.stopSource === 'manual' && !forProduct)) return 'skip';
     let outcome = 'none';
-    if (result.groups.length && result.clear) {
+    if (!productOf(it)) {
+      const p = exactProduct(it.name, importSizes.get(id), result.products);
+      noteTried(it);
+      if (p) it = adoptProduct(it, p);
+      if (p && it.stopSource === 'kroger' && it.kroger && it.kroger.upc === p.upc) {
+        save();
+        render();
+        return 'set';
+      }
+    }
+    if (it.stopSource === 'manual') { save(); render(); return 'skip'; }
+    it.looked = toISO(new Date());
+    if (forProduct && it.stopId) {
+      outcome = 'set';
+    } else if (result.groups.length && result.clear) {
       outcome = applySpot(it, result.groups[0].spot) ? 'set' : 'none';
     } else if (result.groups.length) {
       it.choices = result.groups.slice(0, 4).map((g) => g.spot);
@@ -1685,7 +1784,7 @@
     picNodes.set(cacheKey, img);
     return img;
   }
-  const itemPicture = (it, cls, place = '') => (it && it.codes.length ? picture(place + it.id, picIds(it.codes[0]), cls) : null);
+  const itemPicture = (it, cls, place = '') => (it && it.codes.length ? picture(place + it.id, picIds(it.codes[0]), cls) : it && it.buyAs ? picture(place + it.id, [it.buyAs], cls) : null);
   // A row's picture: a tap shows it bigger.
   const picButton = (it, pic) => el('button', { class: 'pic-wrap', type: 'button', 'aria-label': 'Bigger picture: ' + it.name, onclick: () => showPicture(pic, it.name, it.brand) }, pic);
 
@@ -2731,6 +2830,10 @@
 
   function render() {
     $('#view-title').textContent = TITLES[tab];
+    const store = tab === 'list' && state.settings.storeId ? state.settings.storeName || 'Your store' : '';
+    $('#store-line').hidden = !store;
+    $('#store-line').textContent = store;
+    $('#store-line').setAttribute('aria-label', `Store: ${store}. Opens Setup.`);
     for (const name of Object.keys(TITLES)) {
       $('#view-' + name).hidden = name !== tab;
       const btn = $(`.tabbar button[data-tab="${name}"]`);
@@ -2832,7 +2935,9 @@
         groupHeader('In cart', { count: cart.length }),
         el('button', { class: 'btn small', type: 'button', text: 'Uncheck all', onclick: uncheckAll })), card(cart.map(listRow)));
     }
-    if (onList.length) body.append(el('div', { class: 'list-tools' }, el('button', { class: 'btn danger', id: 'remove-all', type: 'button', text: 'Remove all', onclick: removeAll })));
+    body.append(el('div', { class: 'list-tools' },
+      el('button', { class: 'btn', id: 'list-paste', type: 'button', text: 'Paste a list', onclick: () => openPaste('') }),
+      onList.length ? el('button', { class: 'btn danger', id: 'remove-all', type: 'button', text: 'Remove all', onclick: removeAll }) : null));
     const last = state.items.filter((i) => !i.onList && lastOpen(i)).sort(byName);
     if (last.length) {
       body.append(foldSection('open', 'Open at home', last.length, [
@@ -2853,6 +2958,7 @@
     drawFind();
     drawTotal();
     loadPrices();
+    matchList();
   }
 
   // The last package is open, with no sealed one behind it.
@@ -2923,6 +3029,9 @@
             slot) : null),
         it.choices.length && !it.inCart
           ? el('button', { class: 'tag-btn', type: 'button', text: 'Choose aisle', onclick: () => chooseFor(it.id) })
+          : null,
+        !it.inCart && !productOf(it) && lookupReady()
+          ? el('button', { class: 'tag-btn', type: 'button', text: 'Pick product', 'aria-label': 'Pick product for ' + it.name, onclick: () => pickProduct(it) })
           : null),
       listStepper(it));
   }
@@ -5189,9 +5298,10 @@
   }
 
   let pickRun = 0;
+  const pickProduct = (it) => openCartPick({ id: it.id, name: it.name, list: true });
   function openCartPick(r) {
     $('#cart-pick-title').textContent = `Which ${r.name}?`;
-    $('#cart-term').value = r.name;
+    $('#cart-term').value = splitSize(r.name).name.slice(0, 80);
     $('#cart-pick').showModal();
     $('#cart-pick-form').onsubmit = (e) => { e.preventDefault(); $('#cart-term').blur(); searchCart(r); };
     searchCart(r);
@@ -5215,10 +5325,21 @@
     }
     if (run !== pickRun) return;
     note.textContent = found.length ? 'Your choice is remembered for next time.' : 'Kroger found nothing by that name. Try other words.';
-    list.replaceChildren(...found.map((p) => productButton(p, () => choose(r, p), offered(p) ? [] : [cart.how === 'PICKUP' ? 'Not offered for pickup' : 'Not offered for delivery'])));
+    list.replaceChildren(...found.map((p) => productButton(p, () => choose(r, p), r.list || offered(p) ? [] : [cart.how === 'PICKUP' ? 'Not offered for pickup' : 'Not offered for delivery'])));
   }
 
   function choose(r, p) {
+    if (r.list) {
+      $('#cart-pick').close();
+      const it = state.items.find((i) => i.id === r.id);
+      if (!it) return;
+      const snap = snapshot();
+      const kept = adoptProduct(it, p);
+      save();
+      render();
+      toast(kept === it ? `${it.name} now has its product` : `You already have this as ${kept.name}, so that is on your list`, snap);
+      return;
+    }
     r.product = p;
     r.off = false;
     notePrice(p.upc, p);
@@ -5854,16 +5975,20 @@
   const KROGER_TAIL = /(?::\s*(\d{13}))?\s*(?:\|\s*qty\.?\s*:?\s*(\d{1,3}))?\s*$/i;
   const MAX_IMPORT = 200;
 
+  // The Kroger app copies a list the way a web address is written: %20 for a space, %0A for a new line.
+  const isCoded = (text) => /%(?:20|0A|0D)/i.test(text);
+  const decodeList = (text) => (isCoded(text) ? text.replace(/(?:%[0-9a-f]{2})+/gi, (m) => { try { return decodeURIComponent(m); } catch (err) { return m; } }) : text);
+
   // Turns pasted text into rows: what the line says, its size, how many, and its barcode when the line gives one.
   function parseList(text) {
-    const lines = String(text || '').slice(0, 60000).split(/\r\n|\r|\n|\u2028/).map((l) => l.trim()).filter(Boolean);
+    const lines = decodeList(String(text || '').slice(0, 200000)).slice(0, 60000).split(/\r\n|\r|\n|\u2028/).map((l) => l.trim()).filter(Boolean);
     const bulleted = lines.filter((l) => LIST_BULLET.test(l)).length;
     // When most lines are bulleted, the others are headings or notes around the list.
     const bulletsOnly = lines.length >= 3 && bulleted / lines.length >= 0.6;
     const rows = [];
     rows.more = false;
     for (const line of lines) {
-      if (bulletsOnly && !LIST_BULLET.test(line)) continue;
+      if (!LIST_BULLET.test(line) && (bulletsOnly || (bulleted && /:$/.test(line)))) continue;
       let body = line.replace(LIST_BULLET, '').trim();
       const tail = KROGER_TAIL.exec(body);
       const id = tail && tail[1] ? tail[1] : '';
@@ -5873,7 +5998,9 @@
       if (id) {
         const cut = body.lastIndexOf(' - ');
         if (cut > 0) { size = body.slice(cut + 3).trim(); body = body.slice(0, cut).trim(); }
-      } else if (!qty) {
+      } else if (qty) {
+        ({ name: body, size } = splitSize(body));
+      } else {
         const lead = /^(\d{1,2})\s*[x\u00d7]\s+(.+)$/i.exec(body);
         const end = lead ? null : /^(.+?)\s+[x\u00d7]\s*(\d{1,2})$/i.exec(body);
         if (lead) { qty = clampInt(lead[1], 1, 99, 1); body = lead[2].trim(); }
@@ -5882,16 +6009,20 @@
       const desc = str(body, NAME_MAX);
       if (!/[\p{L}\p{N}]/u.test(desc)) continue;
       const code = (id && canonCode(id + checkDigit(id))) || '';
-      const twin = rows.find((r) => (code ? r.code === code : !r.code && sameText(r.desc, desc)));
+      const twin = rows.find((r) => (code ? r.code === code : !r.code && sameText(r.desc, desc) && sameText(r.size, str(size, 40))));
       if (twin) { twin.qty = Math.min(99, twin.qty + (qty || 1)); continue; }
       if (rows.length >= MAX_IMPORT) { rows.more = true; break; }
       rows.push({ desc, size: str(size, 40), qty: qty || 1, code });
     }
+    // Two sizes of one product are two items, so those keep the size in their names.
+    const plain = rows.filter((r) => !r.code);
+    const twice = plain.filter((r) => plain.some((x) => x !== r && sameText(x.desc, r.desc)));
+    for (const r of twice) if (r.size) r.desc = str(`${r.desc} - ${r.size}`, NAME_MAX);
     return rows;
   }
 
   const looksLikeList = (text) => {
-    const lines = String(text || '').split(/\r\n|\r|\n/).filter((l) => l.trim());
+    const lines = decodeList(String(text || '')).split(/\r\n|\r|\n/).filter((l) => l.trim());
     return lines.length >= 2 || (lines.length === 1 && /:\s*\d{13}\s*(?:\||$)/.test(lines[0]));
   };
 
@@ -5952,7 +6083,9 @@
     paste.more = rows.more;
     paste.rows = rows.map((r) => {
       const known = r.code ? findByCode(r.code) : null;
-      return { ...r, known: !!known, name: known ? known.name : r.code ? r.desc : r.desc[0].toUpperCase() + r.desc.slice(1), include: true };
+      // Imported before, when the size was still kept in the name.
+      const old = !r.code && r.size && !findByName(r.desc) ? findByName(`${r.desc} - ${r.size}`) : null;
+      return { ...r, known: !!known, name: known ? known.name : old ? old.name : r.code ? r.desc : r.desc[0].toUpperCase() + r.desc.slice(1), include: true };
     });
     $('#paste-rows').replaceChildren(...paste.rows.map(pasteRow));
     setPasteStep('review');
@@ -5996,7 +6129,7 @@
           text: 'Same as ' + it.name,
           onclick: () => { r.name = it.name; nameBox.value = it.name; showError('#paste-error', ''); showStatus(); updatePaste(); },
         }))) : null,
-        el('p', { class: 'paste-about', text: [r.desc, r.size, r.qty > 1 ? 'qty ' + r.qty : ''].filter(Boolean).join(' \u00b7 ') })));
+        el('p', { class: 'paste-about', text: [r.desc, r.desc.endsWith(' - ' + r.size) ? '' : r.size, r.qty > 1 ? 'qty ' + r.qty : ''].filter(Boolean).join(' \u00b7 ') })));
     showStatus();
     return row;
   }
@@ -6026,6 +6159,7 @@
         fresh++;
       }
       want.set(it, (want.get(it) || 0) + r.qty);
+      if (r.size && !r.code) importSizes.set(it.id, r.size);
       if (r.code && !findByCode(r.code) && it.codes.length < 20) {
         it.codes.push(r.code);
         exact.push([it.id, r.code]);
@@ -6053,7 +6187,7 @@
       queueProductLookup(id, code);
     }
     for (const it of want.keys()) {
-      if (!queued.has(it.id) && !it.stopId && !it.choices.length && !it.looked) queueLookup(it.id, true);
+      if (!queued.has(it.id) && !matching.has(it.id) && !it.stopId && !it.choices.length && !it.looked) queueLookup(it.id, true);
     }
   }
 
@@ -6221,11 +6355,23 @@
   });
   // A whole list pasted into the Add box opens the import instead of becoming one long item.
   $('#add-name').addEventListener('paste', (e) => {
-    const text = e.clipboardData ? e.clipboardData.getData('text') : '';
+    const text = e.clipboardData ? e.clipboardData.getData('text') || e.clipboardData.getData('text/uri-list') : '';
     if (!looksLikeList(text)) return;
     e.preventDefault();
     $('#add-name').blur();
     openPaste(text);
+  });
+  // The same list getting in some other way. This box holds only its first part, so it is asked for again.
+  $('#add-name').addEventListener('input', () => {
+    const box = $('#add-name');
+    if (!/%0A/i.test(box.value)) return;
+    const whole = box.value.length < NAME_MAX ? box.value : '';
+    box.value = '';
+    box.blur();
+    renderSuggestions();
+    stopFind();
+    openPaste(whole);
+    if (!whole) showError('#paste-error', 'That is a whole list, which is too long for the Add box. Paste it here instead.');
   });
   $('#past-close').addEventListener('click', () => $('#past-dialog').close());
   $('#past-search').addEventListener('input', renderPast);
@@ -6364,6 +6510,12 @@
     else if (!join.stream) joinCamera().catch((err) => setJoinStatus(joinProblem(err)));
   });
   window.addEventListener('hashchange', takeInviteLink);
+  $('#store-line').addEventListener('click', () => {
+    tab = 'setup';
+    render();
+    $('#kroger-section').open = true;
+    $('#store-form').scrollIntoView({ block: 'center' });
+  });
   $('#share-chip').addEventListener('click', () => {
     tab = 'setup';
     render();
