@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.32.0'; // sw.js holds the same number
+  const APP_VERSION = '2.32.1'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -2925,17 +2925,16 @@
     if (loose.length) buy.push(groupHeader('No area yet'), card(loose.map(listRow)));
     if (todo.length) {
       buy.push(el('div', { id: 'list-total', class: 'list-total', hidden: true }));
-      buy.push(el('div', { class: 'list-tools' },
-        el('button', { class: 'btn', type: 'button', text: 'Check all', onclick: checkAll }),
-        lookupReady() ? el('button', { class: 'btn', type: 'button', text: 'Send to Kroger cart', onclick: openCart }) : null));
     }
     if (todo.length) body.append(foldSection('buy', 'To buy', todo.length, buy));
-    if (cart.length) {
-      body.append(el('div', { class: 'group-row' },
-        groupHeader('In cart', { count: cart.length }),
-        el('button', { class: 'btn small', type: 'button', text: 'Uncheck all', onclick: uncheckAll })), card(cart.map(listRow)));
-    }
+    if (cart.length) body.append(groupHeader('In cart', { count: cart.length }), card(cart.map(listRow)));
+    // The same buttons in the same places, whatever is checked.
     body.append(el('div', { class: 'list-tools' },
+      onList.length ? [
+        el('button', { class: 'btn', type: 'button', text: 'Check all', disabled: !todo.length, onclick: checkAll }),
+        el('button', { class: 'btn', type: 'button', text: 'Uncheck all', disabled: !cart.length, onclick: uncheckAll }),
+        lookupReady() ? el('button', { class: 'btn wide', type: 'button', text: 'Send to Kroger cart', disabled: !todo.length, onclick: openCart }) : null,
+      ] : null,
       el('button', { class: 'btn', id: 'list-paste', type: 'button', text: 'Paste a list', onclick: () => openPaste('') }),
       onList.length ? el('button', { class: 'btn danger', id: 'remove-all', type: 'button', text: 'Remove all', onclick: removeAll }) : null));
     const last = state.items.filter((i) => !i.onList && lastOpen(i)).sort(byName);

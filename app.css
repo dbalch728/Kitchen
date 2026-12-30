@@ -728,10 +728,8 @@ textarea {
 .list-total p { margin: 0; }
 .list-save { display: flex; justify-content: space-between; }
 .list-total p:first-child { display: flex; justify-content: space-between; font-size: 17px; }
-.list-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
-.list-tools .btn { flex: 1 1 auto; }
-.group-row { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 6px; }
-.group-row .group { margin: 0 4px; }
+.list-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 16px 0 12px; }
+.list-tools .wide, .list-tools .btn:only-child { grid-column: 1 / -1; }
 #cart-how { margin-bottom: 10px; }
 .cart-row.is-off .paste-main { opacity: 1; }
 .cart-row.is-off .paste-fixed { opacity: 0.45; }
