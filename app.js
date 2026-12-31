@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.34.0'; // sw.js holds the same number
+  const APP_VERSION = '2.35.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -2859,6 +2859,7 @@
     else if (tab === 'meals') renderMeals();
     else if (tab === 'expiring') renderExpiring();
     else renderSetup();
+    if ($('#item-dialog').open) refreshForm();
     if ($('#past-dialog').open) renderPast();
     if ($('#product-dialog').open) drawProduct();
     if ($('#mpick-dialog').open) drawPick();
@@ -3491,11 +3492,35 @@
     });
   }
 
-  // Under the amount in the item form: what part of a package means in pieces.
-  function drawPieces(it) {
-    const text = packOf(it) && it.qty % 1 ? amountText(it) : '';
-    $('#f-pieces').hidden = !text;
-    $('#f-pieces').textContent = text ? `That is ${text} pieces.` : '';
+  // Under the amount in the item form: how many pieces that is, and a way to use some.
+  const formItem = () => (editing && editing.id ? state.items.find((i) => i.id === editing.id) : null) || null;
+  function drawPieces() {
+    const it = formItem();
+    const name = $('#f-name').value;
+    // A number in the name fills the box, until something is typed there.
+    if (!editing.packTouched) $('#f-pack').value = (it && it.pack) || packSize({ name, unit: '' }) || '';
+    const now = { name, unit: $('#f-unit').value.trim(), qty: num($('#f-qty').value), pack: clampInt($('#f-pack').value, 1, 96, 0) };
+    const pack = packOf(now);
+    const some = !!pack && now.qty > 0;
+    const undo = !!editing.used && !!it && it.qty === editing.used.after;
+    // Used takes from what is saved, so it waits while something here is not.
+    const same = !!it && it.tracked && it.qty === now.qty && it.unit === now.unit && packOf(it) === pack;
+    $('#f-pieces-row').hidden = !some && !undo;
+    $('#f-pieces').textContent = some
+      ? `You have ${now.qty % 1 ? amountText(now) : piecesIn(now.qty, pack)}.${it && it.tracked && !same ? ' Save to use some of it.' : ''}`
+      : 'All used, so it is on your list.';
+    $('#f-used').hidden = !(some && same);
+    $('#f-used-undo').hidden = !undo;
+  }
+  // The item changed while its form is open: parts of the form nobody touched follow along.
+  function refreshForm() {
+    const it = formItem();
+    if (!it) return;
+    const { shown } = editing;
+    if ($('#f-qty').value === shown.qty) $('#f-qty').value = shown.qty = fmtQty(it.qty);
+    if ($('#f-open').checked === shown.open) $('#f-open').checked = shown.open = it.open > 0;
+    if ($('#f-onlist').checked === editing.initialOnList) $('#f-onlist').checked = editing.initialOnList = it.onList;
+    drawPieces();
   }
 
   function keepHint(it) {
@@ -3818,11 +3843,22 @@
     const pack = packOf(it);
     if (!pack) return;
     const left = Math.max(0, piecesIn(it.qty, pack) - using.n);
+    const inForm = $('#item-dialog').open; // it covers the message at the bottom, so the form has its own Undo
+    const before = pick(it, USE_CHANGES);
     commit(() => {
       setQty(it, packQty(left, pack));
       if (it.qty % 1 && !it.open) it.open = fitOpen(1, it.qty);
       if (it.qty <= 0 && !it.onList) putOnList(it);
-    }, { undo: true, message: left ? `${it.name}: ${left} left` : `${it.name} is used up, so it is on your list` });
+      if (inForm) editing.used = { before, after: it.qty };
+    }, inForm ? {} : { undo: true, message: left ? `${it.name}: ${left} left` : `${it.name} is used up, so it is on your list` });
+    if (inForm) ($('#f-used').hidden ? $('#f-used-undo') : $('#f-used')).focus();
+  }
+  const USE_CHANGES = ['qty', 'open', 'onList', 'listQty', 'inCart', 'auto'];
+  function undoUse() {
+    const it = formItem();
+    if (!it || !editing.used) return;
+    commit(() => { Object.assign(it, editing.used.before); editing.used = null; });
+    $('#f-used').focus();
   }
 
   // ----- How many come in a package -----
@@ -5812,6 +5848,9 @@
       catTouched: !!it,
       locTouched: !!it || !!(preset && preset.location),
       homePicked: !it && !!(preset && preset.location),
+      packTouched: false,
+      shown: { qty: fmtQty(base.qty), open: base.open > 0 },
+      used: null, // what Used changed here, for its Undo
     };
     $('#item-title').textContent = it ? 'Edit item' : 'New item';
     $('#f-name').value = base.name;
@@ -5824,11 +5863,9 @@
     $('#f-onlist').checked = base.onList;
     $('#f-tracked').checked = base.tracked;
     $('#f-qty').value = fmtQty(base.qty);
-    drawPieces(base);
     $('#f-open').checked = base.open > 0;
     $('#f-unit').value = base.unit;
-    $('#f-pack').value = base.pack || '';
-    $('#f-pack').placeholder = packSize({ name: base.name, unit: '' }) || 'Eggs: 12';
+    drawPieces();
     $('#f-min').value = base.min ? fmtQty(base.min) : '';
     $('#f-expiry').value = base.expiry;
     $('#f-delete').hidden = !it;
@@ -5906,7 +5943,7 @@
       if (isNew || editing.homePicked) it.location = LOCATIONS.some((l) => l.id === $('#f-location').value) ? $('#f-location').value : 'pantry';
       if (editing.homePicked || (it.tracked && num($('#f-qty').value) > 0)) it.homeSet = true;
       it.unit = str($('#f-unit').value, 16);
-      it.pack = clampInt($('#f-pack').value, 1, 96, 0);
+      if (editing.packTouched) it.pack = clampInt($('#f-pack').value, 1, 96, 0);
       it.min = num($('#f-min').value);
       if (it.min > 0) it.asked = true;
       setQty(it, it.tracked ? $('#f-qty').value : it.qty);
@@ -6449,7 +6486,10 @@
   $('#ideas-open').addEventListener('click', () => openIdeas());
   $('#ideas-dialog').addEventListener('close', endAppleWait);
   $('#ideas-close').addEventListener('click', () => { endAppleWait(); $('#ideas-dialog').close(); });
-  for (const f of ['#f-name', '#f-qty', '#f-unit', '#f-pack']) $(f).addEventListener('input', () => drawPieces({ name: $('#f-name').value, unit: $('#f-unit').value.trim(), pack: clampInt($('#f-pack').value, 1, 96, 0), qty: num($('#f-qty').value) }));
+  $('#f-pack').addEventListener('input', () => { editing.packTouched = true; });
+  for (const f of ['#f-name', '#f-qty', '#f-unit', '#f-pack']) $(f).addEventListener('input', drawPieces);
+  $('#f-used').addEventListener('click', () => { const it = formItem(); if (it) openUse(it); });
+  $('#f-used-undo').addEventListener('click', undoUse);
   $('#use-cancel').addEventListener('click', () => $('#use-dialog').close());
   $('#use-form').addEventListener('submit', (e) => { e.preventDefault(); saveUse(); });
   $('#now-open').addEventListener('click', openNow);

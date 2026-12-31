@@ -895,3 +895,6 @@ dialog .keep-bar { margin-top: 0; }
 
 .use-name { margin: 0; overflow-wrap: anywhere; }
 .use-count { display: flex; }
+.pieces-row { display: flex; align-items: center; gap: 8px; }
+.pieces-row[hidden] { display: none; }
+.pieces-row p { flex: 1; min-width: 0; margin: 0; }
