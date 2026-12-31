@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css?v=2.32.1">
+<link rel="stylesheet" href="app.css?v=2.34.0">
 </head>
 <body>
 
@@ -260,6 +260,10 @@
           <input id="f-unit" type="text" maxlength="16" placeholder="box, can, lb" autocomplete="off" autocapitalize="none">
         </label>
       </div>
+      <label class="field">How many in a package (optional)
+        <input id="f-pack" type="number" min="1" max="96" step="1" inputmode="numeric" aria-describedby="f-pack-note">
+      </label>
+      <p id="f-pack-note" class="hint">For things you count, like eggs or English muffins. Enter 1 to never count pieces.</p>
       <p id="f-pieces" class="hint" hidden></p>
       <label class="switch-row"><span>One is open</span><input id="f-open" type="checkbox"></label>
       <label class="field">Keep on hand (goes on the list below this)
@@ -802,6 +806,19 @@
 </dialog>
 
 <!-- Yes/no confirmation -->
+<dialog id="use-dialog" aria-labelledby="use-title">
+  <form id="use-form" novalidate>
+    <h2 id="use-title" tabindex="-1" autofocus>How many did you use?</h2>
+    <p id="use-name" class="use-name"></p>
+    <div id="use-count" class="use-count"></div>
+    <p id="use-left" class="hint" role="status"></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button id="use-cancel" class="btn" type="button">Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="confirm-dialog" aria-labelledby="confirm-title">
   <form method="dialog">
     <h2 id="confirm-title"></h2>
@@ -816,6 +833,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.32.1"></script>
+<script src="app.js?v=2.34.0"></script>
 </body>
 </html>

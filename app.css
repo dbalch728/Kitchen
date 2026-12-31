@@ -890,3 +890,8 @@ dialog .keep-bar { margin-top: 0; }
 .invite-code svg { display: block; width: 100%; height: auto; }
 .steps { display: grid; gap: 4px; margin: 0; padding-left: 22px; font-size: 15px; }
 .scan-view.square { aspect-ratio: 1; }
+
+/* ---------- Using pieces ---------- */
+
+.use-name { margin: 0; overflow-wrap: anywhere; }
+.use-count { display: flex; }

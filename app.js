@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const APP_VERSION = '2.32.1'; // sw.js holds the same number
+  const APP_VERSION = '2.34.0'; // sw.js holds the same number
   const READER_VERSION = '3.1.9'; // the bundled barcode reader; change only when its two files change
   const STORAGE_KEY = 'kitchen.data.v1';
   const RELAY_KEY = 'kitchen.relay.v1'; // relay address and passcode: kept apart so they never go into a backup file
@@ -121,11 +121,21 @@
   const byWeight = (it) => /^(lbs?|pounds?|oz|ounces?|g|grams?|kg)\.?$/i.test(it.unit);
   const PACK_UNITS = /^(packages?|pkgs?|packs?|cartons?|box|boxes|bags?|containers?|bundles?)\.?$/i;
 
-  // The pieces in a package, from a name like "Tortillas, 10 Count"; 0 when the name does not say.
+  // The pieces in a package: set on the item (1 means it is not counted in pieces), else from a
+  // name like "Tortillas, 10 Count"; 0 when neither says.
   function packSize(it) {
     if (it.unit && !PACK_UNITS.test(it.unit)) return 0;
+    if (it.pack >= 1) return it.pack >= 2 && it.pack <= 96 ? it.pack : 0;
     const said = new Set([...it.name.matchAll(/(?:^|[^\d.])(\d{1,3})[\s-]*(?:count|ct|pack|pk)\b/gi)].map((m) => Number(m[1])));
     const n = said.size === 1 ? [...said][0] : 0;
+    return n >= 2 && n <= 96 ? n : 0;
+  }
+  // The pieces in a size as Kroger writes it: "12 ct", "12 ct / 12 fl oz", "1 dozen". 0 for weights and volumes.
+  function packFrom(size) {
+    const s = String(size || '').toLowerCase();
+    const m = /^\s*(\d{1,3})[\s-]*(?:ct|count|pk|pack|pieces?|pcs?)\b/.exec(s);
+    const dozen = /^\s*(\d{1,2}|a|one)?\s*(?:dozen|doz|dz)\b/.exec(s);
+    const n = m ? Number(m[1]) : dozen ? 12 * (Number(dozen[1]) || 1) : 0;
     return n >= 2 && n <= 96 ? n : 0;
   }
   // Someone who counts single eggs has 12 of a "12 Count": far more than anyone has cartons.
@@ -344,6 +354,7 @@
         codes: cleanCodes(it.codes, seenCodes),
         was: cleanWas(it.was, name),
         buyAs: /^\d{13}$/.test(it.buyAs) ? it.buyAs : '', // the Kroger product to send to the cart
+        pack: Number.isInteger(it.pack) && it.pack >= 1 && it.pack <= 96 ? it.pack : 0, // pieces in a package
         bought,
         buys: Math.max(bought ? 1 : 0, clampInt(it.buys, 0, 99999, 0)),
       });
@@ -446,7 +457,7 @@
     for (const [k, v] of Object.entries(s.areaMap)) m['m:' + k] = v;
     for (const [k, v] of Object.entries(s.aliases)) m['a:' + k] = v;
     for (const it of s.items) {
-      m['i:' + it.id] = pick(it, ITEM_INFO);
+      m['i:' + it.id] = Object.assign(pick(it, ITEM_INFO), it.pack ? { pack: it.pack } : null);
       m['l:' + it.id] = pick(it, ITEM_LIST);
       m['k:' + it.id] = pick(it, ITEM_STOCK);
     }
@@ -719,6 +730,7 @@
       codes: [],
       was: [],
       buyAs: '',
+      pack: 0,
       bought: '',
       buys: 0,
     };
@@ -1921,6 +1933,7 @@
     w.was = cleanWas(w.was.concat(x.was), w.name);
     if (!w.brand) w.brand = x.brand;
     if (!w.buyAs) w.buyAs = x.buyAs;
+    if (!w.pack) w.pack = x.pack;
     if (!w.stopId && x.stopId) {
       w.stopId = x.stopId;
       w.stopSource = x.stopSource;
@@ -2884,7 +2897,7 @@
   const byShelfOrder = (a, b) => (bayOf(a) - bayOf(b)) || byName(a, b);
 
   // The two parts of the list that fold away. Something added by hand opens the first one again.
-  const folds = { buy: true, open: false };
+  const folds = { buy: true, usual: false, open: false };
   try {
     const saved = JSON.parse(localStorage.getItem(FOLDS_KEY)) || {};
     for (const k of Object.keys(folds)) if (typeof saved[k] === 'boolean') folds[k] = saved[k];
@@ -2937,6 +2950,12 @@
       ] : null,
       el('button', { class: 'btn', id: 'list-paste', type: 'button', text: 'Paste a list', onclick: () => openPaste('') }),
       onList.length ? el('button', { class: 'btn danger', id: 'remove-all', type: 'button', text: 'Remove all', onclick: removeAll }) : null));
+    const usual = usualItems();
+    if (usual.length) {
+      body.append(foldSection('usual', 'Usual items', usual.length, [
+        el('p', { class: 'hint', text: 'What you buy most, going by the days you bought it.' }),
+        card(usual.map(usualRow))]));
+    }
     const last = state.items.filter((i) => !i.onList && lastOpen(i)).sort(byName);
     if (last.length) {
       body.append(foldSection('open', 'Open at home', last.length, [
@@ -2958,10 +2977,36 @@
     drawTotal();
     loadPrices();
     matchList();
+    fillPacks();
   }
 
   // The last package is open, with no sealed one behind it.
   const lastOpen = (it) => it.tracked && it.open > 0 && it.qty > 0 && it.qty <= 1;
+
+  // Things bought on at least two different days that are not on the list now, most often first.
+  // Among equals, what has run out comes first, then what was bought longest ago.
+  const USUAL_FROM = 2;
+  const USUAL_MAX = 30;
+  const isOut = (it) => it.tracked && !(it.qty > 0);
+  const usualItems = () => state.items.filter((i) => !i.onList && i.buys >= USUAL_FROM)
+    .sort((a, b) => b.buys - a.buys || isOut(b) - isOut(a) || (a.bought || '').localeCompare(b.bought || '') || byName(a, b))
+    .slice(0, USUAL_MAX);
+
+  function usualRow(it) {
+    const pic = itemPicture(it, 'pic-row');
+    return el('div', { class: 'row open-row' },
+      pic ? picButton(it, pic) : null,
+      el('div', { class: 'row-body' }, el('button', { class: 'row-main', type: 'button', onclick: () => openItem(it.id) },
+        el('span', { class: 'row-name', text: it.name }),
+        el('span', { class: 'row-sub' },
+          brandText(it) ? el('span', { class: 'brand', text: brandText(it) }) : null,
+          el('span', { text: `Bought ${it.buys} times` }),
+          isOut(it) ? tag('Out', 'danger') : it.tracked ? el('span', { text: `Have ${stockText(it)}` }) : null))),
+      el('button', {
+        class: 'btn small', type: 'button', text: 'Add', 'aria-label': 'Add to list: ' + it.name,
+        onclick: () => commit(() => putOnList(it), { undo: true, message: `Added ${it.name} to your list` }),
+      }));
+  }
 
   // An open item that could be bought: a choice, so it is not part of the list until added.
   function openRow(it) {
@@ -3658,6 +3703,7 @@
   // ----- Inventory -----
 
   function renderStock() {
+    fillPacks();
     $$('#stock-filter button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.loc === stockFilter)));
     const body = $('#stock-body');
     body.replaceChildren();
@@ -3710,11 +3756,13 @@
         el('span', { class: 'row-sub' },
           brandText(it) ? el('span', { class: 'brand', text: brandText(it) }) : null,
           el('span', { text: catName(it.categoryId) }),
+          packText(it) ? el('span', { text: packText(it) }) : null,
           it.qty <= 0 ? tag('Out', 'danger') : (isLow(it) ? tag('Low', 'warn') : null),
           expiryTag(it),
           it.onList ? tag('On list', 'info') : null)),
-        canOpen(it) || !it.onList ? el('div', { class: 'row-acts' },
+        canOpen(it) || !it.onList || packOf(it) ? el('div', { class: 'row-acts' },
           canOpen(it) ? openCheck(it) : null,
+          packOf(it) && it.qty > 0 ? el('button', { class: 'tag-btn', type: 'button', text: 'Used', 'aria-label': 'Used some: ' + it.name, onclick: () => openUse(it) }) : null,
           it.onList ? null : el('button', { class: 'tag-btn', type: 'button', text: 'Add to list', 'aria-label': 'Add to list: ' + it.name, onclick: () => listFromStock(it) })) : null),
       stepper({
         value: it.qty,
@@ -3726,6 +3774,89 @@
         onMinus: () => changeStock(it, Math.max(0, it.qty - 1)),
         onPlus: () => changeStock(it, it.qty + 1),
       }));
+  }
+
+  // "Package of 12"; a package in use already says "8 of 12".
+  function packText(it) {
+    const pack = packOf(it);
+    if (!pack || !(it.qty > 0) || / of /.test(amountText(it))) return '';
+    return it.qty > 1 ? `${fmtQty(Math.round(it.qty))} packages of ${pack}` : `Package of ${pack}`;
+  }
+
+  // ----- Using some of the pieces in a package -----
+  let using = null; // { id, n }
+  function openUse(it) {
+    using = { id: it.id, n: 1 };
+    $('#use-name').textContent = it.name;
+    drawUse();
+    $('#use-dialog').showModal();
+  }
+  function drawUse() {
+    const it = using && state.items.find((i) => i.id === using.id);
+    const pack = packOf(it);
+    if (!pack || !(it.qty > 0)) { $('#use-dialog').close(); return; }
+    const have = piecesIn(it.qty, pack);
+    using.n = Math.min(have, Math.max(1, using.n));
+    const box = $('#use-count');
+    const at = box.contains(document.activeElement) ? $$('button', box).indexOf(document.activeElement) : -1;
+    box.replaceChildren(stepper({
+      value: using.n,
+      minusLabel: 'One fewer',
+      plusLabel: 'One more',
+      minusDisabled: using.n <= 1,
+      onMinus: () => { using.n -= 1; drawUse(); },
+      onPlus: () => { using.n += 1; drawUse(); },
+    }));
+    $$('button', box)[1].disabled = using.n >= have;
+    if (at >= 0) $$('button', box)[at].focus();
+    const left = have - using.n;
+    $('#use-left').textContent = left ? `You have ${have}. That leaves ${left}.` : `You have ${have}. That is the last of it, so it goes on your list.`;
+  }
+  function saveUse() {
+    const it = using && state.items.find((i) => i.id === using.id);
+    $('#use-dialog').close();
+    const pack = packOf(it);
+    if (!pack) return;
+    const left = Math.max(0, piecesIn(it.qty, pack) - using.n);
+    commit(() => {
+      setQty(it, packQty(left, pack));
+      if (it.qty % 1 && !it.open) it.open = fitOpen(1, it.qty);
+      if (it.qty <= 0 && !it.onList) putOnList(it);
+    }, { undo: true, message: left ? `${it.name}: ${left} left` : `${it.name} is used up, so it is on your list` });
+  }
+
+  // ----- How many come in a package -----
+  // Kroger's size says it for things sold by the piece. Looked up once per product, many at a time.
+  const PACKS_KEY = 'kitchen.packs.v1'; // product number -> pieces, or 0 when Kroger gives a weight; on this device only
+  const packSeen = (() => { try { const v = JSON.parse(localStorage.getItem(PACKS_KEY)); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch (err) { return {}; } })();
+  let packBusy = false;
+  let packRetry = 0;
+  const wantsPack = (i) => i.tracked && !i.pack && !!productOf(i) && (!i.unit || PACK_UNITS.test(i.unit)) && !packSize(i);
+  async function fillPacks() {
+    if (packBusy || document.hidden || !lookupReady() || Date.now() < packRetry) return;
+    const fresh = [...new Set(state.items.filter((i) => wantsPack(i) && !has(packSeen, productOf(i))).map(productOf))];
+    if (!fresh.length && !state.items.some((i) => wantsPack(i) && packSeen[productOf(i)] > 1)) return;
+    packBusy = true;
+    try {
+      await null; // not in the middle of drawing
+      for (let i = 0; i < fresh.length; i += PRICE_BATCH) {
+        const batch = fresh.slice(i, i + PRICE_BATCH);
+        const data = await relay('/prices', { ids: batch.join(','), loc: state.settings.storeId });
+        const rows = Array.isArray(data.prices) ? data.prices : [];
+        if (rows.length && !rows.some((p) => has(p, 'size'))) { packRetry = Infinity; break; } // a relay from before sizes
+        for (const id of batch) packSeen[id] = 0;
+        for (const p of rows) if (has(packSeen, p.upc)) packSeen[p.upc] = packFrom(p.size);
+      }
+      const keys = Object.keys(packSeen);
+      for (const k of keys.slice(0, Math.max(0, keys.length - 1500))) delete packSeen[k];
+      try { localStorage.setItem(PACKS_KEY, JSON.stringify(packSeen)); } catch (err) { /* it is only asked again */ }
+      const known = state.items.filter((i) => wantsPack(i) && packSeen[productOf(i)] > 1);
+      if (known.length) commit(() => known.forEach((i) => { i.pack = packSeen[productOf(i)]; }));
+    } catch (err) {
+      packRetry = Date.now() + 60000; // no signal
+    } finally {
+      packBusy = false;
+    }
   }
 
   function changeStock(it, q) {
@@ -5696,6 +5827,8 @@
     drawPieces(base);
     $('#f-open').checked = base.open > 0;
     $('#f-unit').value = base.unit;
+    $('#f-pack').value = base.pack || '';
+    $('#f-pack').placeholder = packSize({ name: base.name, unit: '' }) || 'Eggs: 12';
     $('#f-min').value = base.min ? fmtQty(base.min) : '';
     $('#f-expiry').value = base.expiry;
     $('#f-delete').hidden = !it;
@@ -5773,6 +5906,7 @@
       if (isNew || editing.homePicked) it.location = LOCATIONS.some((l) => l.id === $('#f-location').value) ? $('#f-location').value : 'pantry';
       if (editing.homePicked || (it.tracked && num($('#f-qty').value) > 0)) it.homeSet = true;
       it.unit = str($('#f-unit').value, 16);
+      it.pack = clampInt($('#f-pack').value, 1, 96, 0);
       it.min = num($('#f-min').value);
       if (it.min > 0) it.asked = true;
       setQty(it, it.tracked ? $('#f-qty').value : it.qty);
@@ -6315,7 +6449,9 @@
   $('#ideas-open').addEventListener('click', () => openIdeas());
   $('#ideas-dialog').addEventListener('close', endAppleWait);
   $('#ideas-close').addEventListener('click', () => { endAppleWait(); $('#ideas-dialog').close(); });
-  for (const f of ['#f-name', '#f-qty', '#f-unit']) $(f).addEventListener('input', () => drawPieces({ name: $('#f-name').value, unit: $('#f-unit').value.trim(), qty: num($('#f-qty').value) }));
+  for (const f of ['#f-name', '#f-qty', '#f-unit', '#f-pack']) $(f).addEventListener('input', () => drawPieces({ name: $('#f-name').value, unit: $('#f-unit').value.trim(), pack: clampInt($('#f-pack').value, 1, 96, 0), qty: num($('#f-qty').value) }));
+  $('#use-cancel').addEventListener('click', () => $('#use-dialog').close());
+  $('#use-form').addEventListener('submit', (e) => { e.preventDefault(); saveUse(); });
   $('#now-open').addEventListener('click', openNow);
   $('#now-go').addEventListener('click', startNow);
   $('#now-cook').addEventListener('click', () => { openRecipe(nowLink); $('#now-dialog').close(); });
